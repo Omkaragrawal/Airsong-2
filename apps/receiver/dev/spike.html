@@ -58,33 +58,35 @@
     </style>
   </head>
   <body>
-    <h1>Airsong WHEP spike — dev only (not shipped)</h1>
-    <p style="color: #9a9aa6">
-      Raw WHEP handshake against a running sender/server. Served by <code>vite dev</code> only.
-    </p>
+    <main>
+      <h1>Airsong WHEP spike — dev only (not shipped)</h1>
+      <p style="color: #9a9aa6">
+        Raw WHEP handshake against a running sender/server. Served by <code>vite dev</code> only.
+      </p>
 
-    <label for="mode">Mode</label>
-    <select id="mode">
-      <option value="WEB">WEB — POST /api/sessions/:code/whep</option>
-      <option value="LOCAL">LOCAL — POST /api/whep?k=CODE</option>
-    </select>
+      <label for="mode">Mode</label>
+      <select id="mode">
+        <option value="WEB">WEB — POST /api/sessions/:code/whep</option>
+        <option value="LOCAL">LOCAL — POST /api/whep?k=CODE</option>
+      </select>
 
-    <label for="base">Server base (blank = same origin, proxied in dev)</label>
-    <input id="base" placeholder="http://localhost:3333" />
+      <label for="base">Server base (blank = same origin, proxied in dev)</label>
+      <input id="base" placeholder="http://localhost:3333" />
 
-    <label for="code">Code</label>
-    <input id="code" placeholder="ABC123" />
+      <label for="code">Code</label>
+      <input id="code" placeholder="ABC123" />
 
-    <label for="name">Name (optional)</label>
-    <input id="name" placeholder="Spike" />
+      <label for="name">Name (optional)</label>
+      <input id="name" placeholder="Spike" />
 
-    <div class="row">
-      <button id="connect">Connect</button>
-      <button id="leave" style="background: #ff6b6b; color: #fff">Leave</button>
-    </div>
+      <div class="row">
+        <button id="connect">Connect</button>
+        <button id="leave" style="background: #ff6b6b; color: #fff">Leave</button>
+      </div>
 
-    <audio id="audio" autoplay playsinline controls style="width: 100%; margin-top: 12px"></audio>
-    <div id="log"></div>
+      <audio id="audio" autoplay playsinline controls style="width: 100%; margin-top: 12px"></audio>
+      <div id="log"></div>
+    </main>
 
     <script type="module">
       const $ = (id) => document.getElementById(id);
@@ -109,8 +111,16 @@
       }
 
       $('connect').addEventListener('click', async () => {
+        const connectBtn = $('connect');
+        connectBtn.disabled = true;
         try {
           logEl.textContent = '';
+          if (pc) {
+            try {
+              pc.close();
+            } catch {}
+            pc = null;
+          }
           pc = new RTCPeerConnection();
           pc.addTransceiver('audio', { direction: 'recvonly' });
           pc.addEventListener('connectionstatechange', () => log('state:', pc.connectionState));
@@ -148,6 +158,8 @@
           log('connected; Location:', location);
         } catch (err) {
           log('ERROR', String(err));
+        } finally {
+          connectBtn.disabled = false;
         }
       });
 

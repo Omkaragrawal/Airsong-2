@@ -57,39 +57,66 @@ export function createWebHome(deps: WebHomeDepsType): WebHomeType {
     }
   });
 
+  // Reuse one <li>/button per session code so a focused item survives each poll (works with a TV
+  // remote); only new codes are added, gone codes removed, and a changed label updated in place.
+  const itemsByCode = new Map<string, HTMLLIElement>();
   const renderNearby = (sessions: NearbySessionType[]): void => {
-    nearbyList.replaceChildren();
+    const seen = new Set<string>();
     for (const session of sessions) {
-      const item = create('li', { className: 'nearby__item' });
-      item.append(
-        button(`${session.name} · ${session.platform}`, 'btn btn--list', (): void => {
-          join(session.code);
-        }),
-      );
-      nearbyList.append(item);
+      seen.add(session.code);
+      const label = `${session.name} · ${session.platform}`;
+      const existing = itemsByCode.get(session.code);
+      if (existing === undefined) {
+        const item = create('li', { className: 'nearby__item' });
+        item.append(
+          button(label, 'btn btn--list', (): void => {
+            join(session.code);
+          }),
+        );
+        itemsByCode.set(session.code, item);
+        nearbyList.append(item);
+      } else {
+        const btn = existing.querySelector('button');
+        if (btn !== null && btn.textContent !== label) {
+          btn.textContent = label;
+        }
+      }
+    }
+    for (const [code, item] of itemsByCode) {
+      if (!seen.has(code)) {
+        item.remove();
+        itemsByCode.delete(code);
+      }
     }
     nearbyEmpty.textContent = sessions.length === 0 ? 'No sessions found nearby yet.' : '';
     nearbyEmpty.hidden = sessions.length > 0;
   };
 
-  let abort: AbortController | null = null;
+  // One AbortController for the whole lifetime, aborted only by destroy(). Each poll is scheduled
+  // AFTER the previous finishes, so a response slower than the interval is never aborted by the next.
+  const abort = new AbortController();
+  let destroyed = false;
+  let timer: number | null = null;
+
   const poll = async (): Promise<void> => {
-    abort?.abort();
-    abort = new AbortController();
     try {
       renderNearby(await getNearby(abort.signal));
     } catch {
-      // Keep polling; surface a quiet note only while nothing is listed.
+      if (abort.signal.aborted) {
+        return;
+      }
       if (nearbyList.childElementCount === 0) {
         nearbyEmpty.textContent = userMessageFor(ReceiverErrorEnum.SERVER_UNREACHABLE);
         nearbyEmpty.hidden = false;
       }
+    } finally {
+      if (!destroyed) {
+        timer = window.setTimeout((): void => {
+          void poll();
+        }, NEARBY_POLL_MS);
+      }
     }
   };
-
-  const timer = window.setInterval((): void => {
-    void poll();
-  }, NEARBY_POLL_MS);
   void poll();
 
   mount(
@@ -107,8 +134,11 @@ export function createWebHome(deps: WebHomeDepsType): WebHomeType {
   );
 
   const destroy = (): void => {
-    window.clearInterval(timer);
-    abort?.abort();
+    destroyed = true;
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+    abort.abort();
   };
 
   return { element, destroy };
