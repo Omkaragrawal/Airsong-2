@@ -103,26 +103,31 @@ Question: May I perform this exact action?
 
 **Airsong** streams whatever audio is playing on a phone or computer to other devices, such as a TV, a PC or another phone, over WebRTC with low delay. A sender app captures system audio and starts a session with a code and QR code. Receivers open a web page, join the session and play the audio. It's a TypeScript monorepo.
 
-The repo is **not built yet**. [plan.md](plan.md) is the source of truth for the architecture, task order and decisions. If this file and plan.md disagree, follow plan.md and point out the mismatch.
+The repo is **partly built**: the server foundation, the receiver, the browser sender and the shared packages exist. The signaling API and the desktop and mobile senders don't exist yet. [plan.md](plan.md) is the source of truth for the architecture, task order and decisions. If this file and plan.md disagree, follow plan.md and point out the mismatch.
 
 ## Commands
 
 Root scripts that exist today (from `package.json`):
 
 ```bash
-npm run typecheck          # tsc --noEmit with the root tsconfig.json
-npm run lint               # eslint --max-warnings=0 . --ext=.ts
-npm run lint:fix           # lint with --fix
+npm run build              # turbo run build across the workspaces
+npm run dev                # turbo run dev across the workspaces (persistent, uncached)
+npm test                   # turbo run test across the workspaces that define a test
+npm run typecheck          # turbo run typecheck across the workspaces
+npm run lint               # turbo run lint across the workspaces
+npm run lint-build         # npm run lint, then npm run build
+npm run typecheck:root     # tsc --noEmit (root tsconfig.json), then the scripts/ tsconfig
+npm run lint:root          # eslint --max-warnings=0 . --ext=.ts (whole repo, one pass)
+npm run lint:fix           # lint:root with --fix
+npm run check:no-js        # node scripts/check_no_js.ts: fail on a stray .js outside the allow-list
 npm run format             # prettier --write .
 npm run commit             # commitizen prompt (git-cz) to write a Conventional Commit message
 npm run release:mock       # standard-version --dry-run: preview the version bump and changelog
 npm run release            # standard-version: bumps the version, writes CHANGELOG, then COMMITS AND TAGS
 ```
 
-- `npm test` is still npm's placeholder and always fails. There are no tests yet.
-- `npm run lint-build` calls `npm run build`, which doesn't exist yet, so it fails.
+- `npm test`, `npm run typecheck`, `npm run lint`, `npm run build` and `npm run dev` go through Turborepo. Each one runs in every workspace that defines that script, after the packages it depends on are built.
 - `npm run release` creates a commit and a tag, so the protocol above forbids it unless the user explicitly allows it.
-- Planned for Task 1 in plan.md, not available yet: `dev`, `build`, `test`, `typecheck` and `lint` running across every workspace through Turborepo, for example `npx turbo run typecheck lint test`.
 
 ### Migrations & seeds (Knex, Postgres)
 

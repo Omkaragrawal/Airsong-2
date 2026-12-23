@@ -267,16 +267,18 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 ### Phase 3 — Server signaling (sessions, SSE, WHEP relay, ICE servers)
 
 **Task 5: SessionRegistry and PendingOffers**
-- [ ] `app/sessions/session_registry.ts`:
-  - `create({ name, platform, discoverable, ip })` → `{ sessionId, code, senderToken }`
-  - `byCode`, `byId`, `nearby(ip)` (by `networkKey`)
-  - `attachSender(id)` / `detachSender(id)` with a 30 s grace period, `sweep(now)`
+- [x] `app/sessions/session_registry.ts`:
+  - `create({ name, platform, discoverable, ip })` → `{ sessionId, code, senderToken, expiresAt }`
+  - `byId`, `byCode`, `nearby(ip)` (by `networkKey`), `isSenderToken(id, token)`
+  - `setDiscoverable(id, discoverable)` and `remove(id)`
+  - `attachSender(id)` → a connection id / `detachSender(id, connectionId)` with a 30 s grace period, `sweep()` (removes expired sessions, returns their ids)
   - the clock is passed in
-- [ ] `app/sessions/pending_offers.ts`: `create(sessionId)` → `{ viewerId, promise }`, then `resolve(viewerId, sdp)`, `reject(viewerId, err)`, and a timeout (15 s, passed in).
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+- [x] `app/sessions/pending_offers.ts`: `create(sessionId)` → `{ viewerId, promise }`, then `resolve(sessionId, viewerId, sdp)`, `reject(sessionId, viewerId, code)`, `rejectSession(sessionId, code)`, and a timeout (15 s, passed in).
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 6: Sender endpoints and SSE**
 - [ ] `app/controllers/sessions_controller.ts`: `store`, `update` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
+- [ ] The `SessionRegistry` clock is `performance.timeOrigin + performance.now()`, not `Date.now()`, because the system clock can be set back while the server runs.
 - [ ] `app/sessions/sse.ts`: a `PassThrough` stream sent with `response.stream(...)`.
   - Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
   - `PING` every 15 s, and `detachSender` on close.
@@ -414,10 +416,10 @@ This phase back-fills the suites for work finished before the test-first rule. A
 - [ ] Answer flow with a fake PC, viewer limit → `SESSION_FULL`, the transport handles an `OFFER` event by POSTing an answer, and a wrong local key → 401.
 
 **Tests for Task 5: SessionRegistry and PendingOffers (Japa unit)**
-- [ ] unique codes
-- [ ] nearby matches the same `networkKey` and leaves out non-discoverable sessions
-- [ ] the grace period expires, and resuming within it keeps the session
-- [ ] pending offers time out and resolve exactly once
+- [x] unique codes
+- [x] nearby matches the same `networkKey` and leaves out non-discoverable sessions
+- [x] the grace period expires, and resuming within it keeps the session
+- [x] pending offers time out and resolve exactly once
 
 **Tests for Task 6: Sender endpoints and SSE (Japa functional)**
 - [ ] Create → open SSE (read the raw stream in the test) → receive `PING`. A wrong token gets 401.

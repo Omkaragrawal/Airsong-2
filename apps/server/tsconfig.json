@@ -4,5 +4,5 @@
     "rootDir": "./",
     "outDir": "./build"
   },
-  "include": ["adonisrc.ts", "bin/**/*.ts", "config/**/*.ts", "start/**/*.ts", "app/**/*.ts"]
+  "include": ["adonisrc.ts", "bin/**/*.ts", "config/**/*.ts", "start/**/*.ts", "app/**/*.ts", "tests/**/*.ts"]
 }

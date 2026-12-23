@@ -9,13 +9,15 @@
     "#middleware/*": "./app/middleware/*.js",
     "#exceptions/*": "./app/exceptions/*.js",
     "#errors/*": "./app/errors/*.js",
-    "#static/*": "./app/static/*.js"
+    "#static/*": "./app/static/*.js",
+    "#sessions/*": "./app/sessions/*.js"
   },
   "scripts": {
-    "build": "node ace build",
+    "build": "node ace build --tsconfig=tsconfig.build.json",
     "dev": "node ace serve --hmr",
     "lint": "eslint --max-warnings=0 . --ext=.ts",
     "start": "node bin/server.js",
+    "test": "node --import=@poppinss/ts-exec --enable-source-maps bin/test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -28,6 +30,8 @@
   "devDependencies": {
     "@adonisjs/assembler": "^8.5.2",
     "@adonisjs/tsconfig": "^2.0.0",
+    "@japa/assert": "^4.2.0",
+    "@japa/runner": "^5.4.0",
     "@poppinss/ts-exec": "^1.5.2",
     "@types/proxy-addr": "^2.0.3",
     "hot-hook": "^1.0.0"
