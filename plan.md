@@ -72,6 +72,7 @@ packages/
 | web | `POST /api/sessions` | sender | `{name, platform, discoverable}` → `{sessionId, code, senderToken, expiresAt}` |
 | web | `GET /api/sessions/:id/events` | sender (Bearer) | SSE: `OFFER {viewerId, sdp, viewerName}`, `VIEWER_LEFT {viewerId}`, `PING` |
 | web | `POST /api/sessions/:id/answers/:viewerId` | sender (Bearer) | `{sdp}` or `{error}` → 204 |
+| web | `PATCH /api/sessions/:id` | sender (Bearer) | `{discoverable}` → 204 |
 | web | `DELETE /api/sessions/:id` | sender (Bearer) | → 204 |
 | web | `GET /api/sessions/nearby` | receiver | → `[{code, name, platform}]` for the same public IPv4, or the same IPv6 /64, where discoverable |
 | web | `GET /api/sessions/:code` | receiver | → `{name, platform}`, or 404 |
@@ -144,7 +145,7 @@ Shared settings live once at the repo root. A workspace's own config file only a
 
 Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted in the working tree for the user, who reviews and commits it. Never push or open PRs. Milestone demos are listed where they apply.
 
-**Checks during development:** no tests are written until Phase 7. Every task must show typecheck with 0 errors, lint with 0 warnings, a successful build and, where something runs, a local run. Dev servers and apps may be started on this machine, with three rules: no external or third-party services, stop every process you start before reporting, and leave no background servers running. For every check, report the exact command, its exit code and the key output lines. Steps that need an outside service are run by the user, not the agent: EAS cloud builds (Tasks 18–19, and Task 15 when it isn't built locally) and playback from third-party apps such as YouTube or Spotify (Task 16's Verify and the milestone demos). The agent prepares the step, and the user reports the result.
+**Checks during development:** tests come first for all new work: Antigravity writes the suite before the implementation, and the implementor makes it pass without editing, weakening or skipping tests. Suites for work finished before this rule are back-filled in Phase 7. Every task must show typecheck with 0 errors, lint with 0 warnings, a successful build and, where something runs, a local run. Dev servers and apps may be started on this machine, with three rules: no external or third-party services, stop every process you start before reporting, and leave no background servers running. For every check, report the exact command, its exit code and the key output lines. Steps that need an outside service are run by the user, not the agent: EAS cloud builds (Tasks 18–19, and Task 15 when it isn't built locally) and playback from third-party apps such as YouTube or Spotify (Task 16's Verify and the milestone demos). The agent prepares the step, and the user reports the result.
 
 **Before Task 1:** the repo already has config files, and the user has decided what happens to each:
 - **Kept:** the six JavaScript files (`.husky/install.mjs`, `.prettierrc.mjs`, `commitlint.config.js`, `ecosystem.config.js`, `lint-staged.config.js`, and, from Task 4, `apps/server/ace.js`) and `tsconfig.json`. Change them only where Task 1 says so. `.prettierrc.config.ts` also stays, unused.
@@ -257,6 +258,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
   - "Start sharing" → shows the code and a QR code for `${origin}/r/${code}`
   - viewer list with status, a "Visible to nearby devices" toggle, "Stop"
   - Firefox and Safari get an "unsupported" note
+- [ ] While sharing, the "Visible to nearby devices" toggle sends `PATCH /api/sessions/:id {discoverable}`; on success it keeps the new value, on failure it reverts to the last value the server confirmed and shows an inline error. Before sharing it only sets the `discoverable` value sent with `POST /api/sessions`.
 - [ ] The mode switch exists but shows only **Web** when the host can't run a local server. The Electron host turns on **Local** in Task 13.
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
@@ -274,12 +276,13 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 6: Sender endpoints and SSE**
-- [ ] `app/controllers/sessions_controller.ts`: `store` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
+- [ ] `app/controllers/sessions_controller.ts`: `store`, `update` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
 - [ ] `app/sessions/sse.ts`: a `PassThrough` stream sent with `response.stream(...)`.
   - Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
   - `PING` every 15 s, and `detachSender` on close.
   - Make sure no compression middleware buffers this route.
 - [ ] `POST /api/sessions/:id/answers/:viewerId` resolves the pending offer.
+- [ ] `PATCH /api/sessions/:id` (Bearer) updates `discoverable` on the live session, validated by `updateSessionSchema` from `@airsong/protocol` → 204. Antigravity writes its functional test first (test-first), like the other sender endpoints — not implemented in PR #5.
 - [ ] Rate limits: 10 session creations per IP per minute.
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
@@ -401,7 +404,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 
 ### Phase 7 — Testing
 
-All automated tests are written here, after development is complete. The items are grouped by the task they came from. Follow "Testing and data conventions" in AGENTS.md.
+This phase back-fills the suites for work finished before the test-first rule. A test group below that was already written with its task is checked off, not written again. The items are grouped by the task they came from. Follow "Testing and data conventions" in AGENTS.md.
 
 **Tests for Task 2: `packages/protocol` (Vitest)**
 - [ ] Schema accept and reject cases, code alphabet and normalization, and `networkKey` for v4, v6 and mapped addresses.

@@ -1,6 +1,7 @@
 export type WakeLockControllerType = {
   acquire: () => Promise<void>;
   release: () => Promise<void>;
+  dispose: () => void;
 };
 
 /**
@@ -11,20 +12,58 @@ export type WakeLockControllerType = {
 export function createWakeLock(): WakeLockControllerType {
   let sentinel: WakeLockSentinel | null = null;
   let wanted = false;
+  let pending: Promise<void> | null = null;
+  // Bumped by release()/dispose() so an acquisition that resolves afterwards knows it is stale.
+  let generation = 0;
 
   const supported = 'wakeLock' in navigator;
 
   const request = async (): Promise<void> => {
-    if (!supported || sentinel !== null || document.visibilityState !== 'visible') {
+    if (!supported || !wanted || sentinel !== null || document.visibilityState !== 'visible') {
       return;
     }
+    // Coalesce: share an in-flight acquisition instead of starting another. But that one may turn
+    // out stale (a release() happened while it was pending) and release its own lock, leaving none
+    // held — so after it settles, call request() again. Its guard re-acquires a fresh lock only if
+    // one is still wanted and none is held, otherwise it no-ops. `pending` is cleared by then, so
+    // the retry starts a fresh acquisition and cannot loop.
+    if (pending !== null) {
+      await pending;
+      await request();
+      return;
+    }
+    const acquisitionGeneration = generation;
+    const attempt = (async (): Promise<void> => {
+      try {
+        const acquired = await navigator.wakeLock.request('screen');
+        // release()/dispose() bumps the generation whenever it clears `wanted`, so this alone
+        // detects that the lock arrived too late.
+        if (acquisitionGeneration !== generation) {
+          // release()/dispose() ran while acquiring: drop this lock immediately.
+          try {
+            await acquired.release();
+          } catch {
+            // Already released.
+          }
+          return;
+        }
+        sentinel = acquired;
+        acquired.addEventListener('release', (): void => {
+          if (sentinel === acquired) {
+            sentinel = null;
+          }
+        });
+      } catch {
+        // Denied or unsupported: listening continues without keeping the screen on.
+      }
+    })();
+    pending = attempt;
     try {
-      sentinel = await navigator.wakeLock.request('screen');
-      sentinel.addEventListener('release', (): void => {
-        sentinel = null;
-      });
-    } catch {
-      // Denied or unsupported: listening continues without keeping the screen on.
+      await attempt;
+    } finally {
+      if (pending === attempt) {
+        pending = null;
+      }
     }
   };
 
@@ -42,6 +81,7 @@ export function createWakeLock(): WakeLockControllerType {
 
   const release = async (): Promise<void> => {
     wanted = false;
+    generation += 1;
     const current = sentinel;
     sentinel = null;
     if (current !== null) {
@@ -53,5 +93,10 @@ export function createWakeLock(): WakeLockControllerType {
     }
   };
 
-  return { acquire, release };
+  const dispose = (): void => {
+    document.removeEventListener('visibilitychange', onVisibility);
+    void release();
+  };
+
+  return { acquire, release, dispose };
 }

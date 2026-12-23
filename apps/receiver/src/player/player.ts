@@ -229,7 +229,8 @@ export function createPlayer(deps: PlayerDepsType): PlayerControllerType {
     clearReconnectTimer();
     clearDisconnectTimer();
     void teardownConnection();
-    void wakeLock.release();
+    // dispose() (not release()) so the wake lock's visibilitychange listener is removed too.
+    wakeLock.dispose();
     audio.destroy();
   };
 
@@ -238,68 +239,74 @@ export function createPlayer(deps: PlayerDepsType): PlayerControllerType {
     deps.onLeave();
   };
 
-  // --- rendering -----------------------------------------------------------
+  // --- view (built once; render() updates it in place so the volume slider keeps its value and
+  // focus across the 1 Hz stats updates — the slider and stats rows are never re-created) --------
+  const titleEl = create('h1', { className: 'player__title', text: 'Session' });
+  const codeEl = create('p', { className: 'player__code', text: `Code ${deps.code}` });
+  const statusEl = create('p', { className: 'player__status' });
+  const tapButton = button('Tap to play', 'btn btn--primary', (): void => {
+    void tryPlay();
+  });
+  const retryButton = button('Try again', 'btn btn--primary', retry);
+
+  const statsEl = create('dl', { className: 'stats' });
+  const bitrateDd = create('dd');
+  const lostDd = create('dd');
+  const jitterDd = create('dd');
+  const latencyDd = create('dd');
+  statsEl.append(
+    create('dt', { text: 'Bitrate' }),
+    bitrateDd,
+    create('dt', { text: 'Lost' }),
+    lostDd,
+    create('dt', { text: 'Jitter' }),
+    jitterDd,
+    create('dt', { text: 'Latency' }),
+    latencyDd,
+  );
+
+  const leaveButton = button('Leave', 'btn btn--ghost', leave);
+
+  const children: Node[] = [titleEl, codeEl, statusEl, tapButton, retryButton, statsEl];
+  if (audio.volumeSupported) {
+    const slider = create('input', {
+      className: 'volume',
+      attrs: { 'type': 'range', 'min': '0', 'max': '100', 'value': '100', 'aria-label': 'Volume' },
+    });
+    slider.addEventListener('input', (): void => {
+      audio.setVolume(Number(slider.value) / 100);
+    });
+    children.push(slider);
+  }
+  children.push(leaveButton);
+  mount(element, ...children);
+
+  const STATUS_TEXT: Record<PlayerPhaseEnum, string> = {
+    [PlayerPhaseEnum.CONNECTING]: 'Connecting…',
+    [PlayerPhaseEnum.PLAYING]: 'Playing',
+    [PlayerPhaseEnum.AUTOPLAY_BLOCKED]: userMessageFor(ReceiverErrorEnum.AUTOPLAY_BLOCKED),
+    [PlayerPhaseEnum.RECONNECTING]: 'Reconnecting…',
+    [PlayerPhaseEnum.ERROR]: 'Error',
+  };
+
   const render = (current: PlayerStateType): void => {
-    const children: Node[] = [];
+    titleEl.textContent = current.sessionName ?? 'Session';
+    statusEl.className = `player__status player__status--${current.phase.toLowerCase()}`;
+    statusEl.textContent =
+      current.phase === PlayerPhaseEnum.ERROR && current.errorKind !== null
+        ? userMessageFor(current.errorKind)
+        : STATUS_TEXT[current.phase];
+    tapButton.hidden = current.phase !== PlayerPhaseEnum.AUTOPLAY_BLOCKED;
+    retryButton.hidden = current.phase !== PlayerPhaseEnum.ERROR;
 
-    const title = create('h1', { className: 'player__title', text: current.sessionName ?? 'Session' });
-    const codeLine = create('p', { className: 'player__code', text: `Code ${current.code}` });
-    children.push(title, codeLine);
-
-    const statusText: Record<PlayerPhaseEnum, string> = {
-      [PlayerPhaseEnum.CONNECTING]: 'Connecting…',
-      [PlayerPhaseEnum.PLAYING]: 'Playing',
-      [PlayerPhaseEnum.AUTOPLAY_BLOCKED]: userMessageFor(ReceiverErrorEnum.AUTOPLAY_BLOCKED),
-      [PlayerPhaseEnum.RECONNECTING]: 'Reconnecting…',
-      [PlayerPhaseEnum.ERROR]: current.errorKind !== null ? userMessageFor(current.errorKind) : 'Error',
-    };
-    children.push(
-      create('p', {
-        className: `player__status player__status--${current.phase.toLowerCase()}`,
-        text: statusText[current.phase],
-      }),
-    );
-
-    if (current.phase === PlayerPhaseEnum.AUTOPLAY_BLOCKED) {
-      children.push(
-        button('Tap to play', 'btn btn--primary', (): void => {
-          void tryPlay();
-        }),
-      );
+    const showStats = current.phase === PlayerPhaseEnum.PLAYING && current.stats !== null;
+    statsEl.hidden = !showStats;
+    if (showStats && current.stats !== null) {
+      bitrateDd.textContent = `${String(current.stats.bitrateKbps)} kbps`;
+      lostDd.textContent = String(current.stats.packetsLost);
+      jitterDd.textContent = `${String(current.stats.jitterMs)} ms`;
+      latencyDd.textContent = `${String(current.stats.jitterBufferMs)} ms`;
     }
-
-    if (current.phase === PlayerPhaseEnum.ERROR) {
-      children.push(button('Try again', 'btn btn--primary', retry));
-    }
-
-    if (current.phase === PlayerPhaseEnum.PLAYING && current.stats !== null) {
-      const { bitrateKbps, packetsLost, jitterMs, jitterBufferMs } = current.stats;
-      const stats = create('dl', { className: 'stats' });
-      const rows: readonly (readonly [string, string])[] = [
-        ['Bitrate', `${String(bitrateKbps)} kbps`],
-        ['Lost', String(packetsLost)],
-        ['Jitter', `${String(jitterMs)} ms`],
-        ['Latency', `${String(jitterBufferMs)} ms`],
-      ];
-      for (const [label, value] of rows) {
-        stats.append(create('dt', { text: label }), create('dd', { text: value }));
-      }
-      children.push(stats);
-    }
-
-    if (current.volumeSupported) {
-      const slider = create('input', {
-        className: 'volume',
-        attrs: { 'type': 'range', 'min': '0', 'max': '100', 'value': '100', 'aria-label': 'Volume' },
-      });
-      slider.addEventListener('input', (): void => {
-        audio.setVolume(Number(slider.value) / 100);
-      });
-      children.push(slider);
-    }
-
-    children.push(button('Leave', 'btn btn--ghost', leave));
-    mount(element, ...children);
   };
 
   state.subscribe(render);

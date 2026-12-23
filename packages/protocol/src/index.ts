@@ -24,9 +24,11 @@ export {
   SDP_MAX_BYTES,
   sdpSchema,
   sessionSummarySchema,
+  updateSessionSchema,
   viewerLeftEventSchema,
   type AnswerBodyType,
   type CreateSessionBodyType,
+  type UpdateSessionBodyType,
 } from './schemas.js';
 export {
   SseEventEnum,

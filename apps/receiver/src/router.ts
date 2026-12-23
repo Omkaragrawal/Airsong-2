@@ -2,11 +2,16 @@ export type RouteType = { name: 'home' } | { name: 'player'; code: string };
 
 const PLAYER_PATTERN = /^\/r\/([^/]+)\/?$/;
 
-/** Maps a pathname to a route. `/r/:code` is the player; everything else is home. */
+/** Maps a pathname to a route. `/r/:code` is the player; everything else (incl. a malformed code) is home. */
 export function parseRoute(pathname: string): RouteType {
-  const code = PLAYER_PATTERN.exec(pathname)?.[1];
-  if (code !== undefined && code.length > 0) {
-    return { name: 'player', code: decodeURIComponent(code) };
+  const raw = PLAYER_PATTERN.exec(pathname)?.[1];
+  if (raw !== undefined && raw.length > 0) {
+    try {
+      return { name: 'player', code: decodeURIComponent(raw) };
+    } catch {
+      // Malformed percent-encoding (e.g. /r/%E0%A4%A) makes decodeURIComponent throw: fall back to home.
+      return { name: 'home' };
+    }
   }
   return { name: 'home' };
 }
