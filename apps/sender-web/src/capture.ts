@@ -28,31 +28,45 @@ export async function captureDisplayAudio(): Promise<MediaStreamTrack> {
     throw new SenderWebError(SenderWebErrorEnum.CAPTURE_FAILED, 'Screen or audio sharing was cancelled or blocked.');
   }
 
+  // Keep only the audio track; stop the video track(s) we were forced to request.
   for (const videoTrack of stream.getVideoTracks()) {
     videoTrack.stop();
   }
 
   const audioTrack = stream.getAudioTracks()[0];
   if (audioTrack === undefined) {
-    for (const track of stream.getTracks()) {
-      track.stop();
-    }
     throw new SenderWebError(SenderWebErrorEnum.NO_AUDIO_TRACK, 'No audio track was shared.');
   }
   return audioTrack;
 }
 
-/** A 440 Hz test tone as a MediaStreamTrack. Dev/test only — gated by `__AIRSONG_TEST_TONE__`. */
-export function createTestToneTrack(): MediaStreamTrack {
+/** A live test tone with a handle that tears down its Web Audio graph. */
+export type TestToneSourceType = {
+  track: MediaStreamTrack;
+  dispose: () => void;
+};
+
+/**
+ * A 440 Hz test tone as a MediaStreamTrack, plus a `dispose` that stops the oscillator and closes
+ * the AudioContext. Dev/test only — gated by `__AIRSONG_TEST_TONE__`. If the graph yields no audio
+ * track, it is torn down before throwing so nothing is left running.
+ */
+export function createTestToneTrack(): TestToneSourceType {
   const context = new AudioContext();
   const oscillator = context.createOscillator();
   oscillator.frequency.value = 440;
   const destination = context.createMediaStreamDestination();
   oscillator.connect(destination);
   oscillator.start();
+  const dispose = (): void => {
+    oscillator.stop();
+    // Swallow a rejected close() so tearing down the tone never raises an unhandled rejection.
+    void context.close().catch((): void => undefined);
+  };
   const track = destination.stream.getAudioTracks()[0];
   if (track === undefined) {
+    dispose();
     throw new SenderWebError(SenderWebErrorEnum.NO_AUDIO_TRACK, 'The test tone produced no audio track.');
   }
-  return track;
+  return { track, dispose };
 }

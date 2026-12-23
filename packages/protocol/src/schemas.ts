@@ -49,6 +49,14 @@ export const createSessionSchema = z.object({
 });
 
 /**
+ * `PATCH /api/sessions/:id` body: toggles whether the session is listed to nearby devices.
+ * Strict, so a body with any extra key is rejected.
+ */
+export const updateSessionSchema = z.strictObject({
+  discoverable: z.boolean(),
+});
+
+/**
  * `POST /api/sessions/:id/answers/:viewerId` body: the sender's SDP answer, or why it couldn't answer.
  * Both shapes are strict, so a body with both keys, or any extra key, is rejected.
  */
@@ -111,5 +119,7 @@ export const iceServersResponseSchema = z.object({
 }) satisfies z.ZodType<IceServersResponseType>;
 
 export type CreateSessionBodyType = z.infer<typeof createSessionSchema>;
+
+export type UpdateSessionBodyType = z.infer<typeof updateSessionSchema>;
 
 export type AnswerBodyType = z.infer<typeof answerSchema>;

@@ -1,4 +1,4 @@
-import { NAME_MAX_LENGTH } from '@airsong/protocol';
+import { isCode, NAME_MAX_LENGTH } from '@airsong/protocol';
 import { TransportStateEnum, ViewerStateEnum } from '@airsong/sender-core';
 
 import { userMessageFor } from './errors.js';
@@ -8,6 +8,18 @@ import { createSharingController, SharePhaseEnum, type ShareStateType, type Shar
 import { isSharingSupported, sharingSupportNote } from './support.js';
 import './styles.css';
 import { button, create, mount } from './ui/dom.js';
+
+/** UI-only state kept across re-renders (the controller owns the sharing state). */
+type UiStateType = {
+  deviceName: string;
+};
+
+/** Everything a render needs: the mount point, the controller, and UI-only state. */
+type RenderContextType = {
+  root: HTMLElement;
+  controller: SharingControllerType;
+  ui: UiStateType;
+};
 
 function transportStatusText(state: TransportStateEnum | null): string {
   switch (state) {
@@ -35,27 +47,64 @@ function viewerStateText(state: ViewerStateEnum): string {
   }
 }
 
-function renderStart(controller: SharingControllerType, state: ShareStateType): Node[] {
+function isDisabled(element: HTMLElement): boolean {
+  return (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.disabled;
+}
+
+/** A "Stop" button that ends the session, tagged so focus can be restored to it across re-renders. */
+function stopButton(controller: SharingControllerType): HTMLButtonElement {
+  const element = button('Stop', 'btn btn--ghost', (): void => {
+    void controller.stop();
+  });
+  element.dataset.focusKey = 'stop';
+  return element;
+}
+
+/** A labelled "Visible to nearby devices" checkbox wired to {@link SharingControllerType.setDiscoverable}. */
+function visibilityToggle(controller: SharingControllerType, checked: boolean): HTMLLabelElement {
+  const input = create('input', { attrs: { type: 'checkbox' } });
+  input.checked = checked;
+  input.dataset.focusKey = 'visibility';
+  input.addEventListener('change', (): void => {
+    controller.setDiscoverable(input.checked);
+  });
+  const label = create('label', { className: 'toggle' });
+  label.append(input, create('span', { text: 'Visible to nearby devices' }));
+  return label;
+}
+
+/** Parses the app-generated QR SVG into real DOM nodes (no innerHTML), inside a `.qr` container. */
+function qrContainer(url: string): HTMLDivElement {
+  const container = create('div', { className: 'qr' });
+  const parsed = new DOMParser().parseFromString(renderQrSvg(url), 'image/svg+xml');
+  const svg = parsed.documentElement;
+  // A malformed SVG parses to a <parsererror>/<html> root; only a real <svg> is adopted.
+  if (svg.nodeName.toLowerCase() === 'svg') {
+    container.append(document.importNode(svg, true));
+  }
+  return container;
+}
+
+function renderStart(controller: SharingControllerType, state: ShareStateType, ui: UiStateType): Node[] {
   const children: Node[] = [];
 
   if (state.phase === SharePhaseEnum.ERROR && state.errorKind !== null) {
-    children.push(create('p', { className: 'error', text: userMessageFor(state.errorKind) }));
+    children.push(create('p', { className: 'error', attrs: { role: 'alert' }, text: userMessageFor(state.errorKind) }));
   }
 
   const nameInput = create('input', {
     className: 'field',
     attrs: { type: 'text', placeholder: 'Device name (optional)', maxlength: String(NAME_MAX_LENGTH) },
   });
-
-  const discoverable = create('input', { attrs: { type: 'checkbox' } });
-  discoverable.checked = state.discoverable;
-  discoverable.addEventListener('change', (): void => {
-    controller.setDiscoverable(discoverable.checked);
+  // Keep the typed name across re-renders (e.g. a failed start that returns to this screen).
+  nameInput.value = ui.deviceName;
+  // Its value is already in use while starting, and editing would pull focus off the heading on re-render.
+  nameInput.disabled = state.phase === SharePhaseEnum.STARTING;
+  nameInput.addEventListener('input', (): void => {
+    ui.deviceName = nameInput.value;
   });
-  const discoverableLabel = create('label', { className: 'toggle' });
-  discoverableLabel.append(discoverable, create('span', { text: 'Visible to nearby devices' }));
 
-  children.push(nameInput, discoverableLabel);
+  children.push(nameInput, visibilityToggle(controller, state.discoverable));
 
   if (__AIRSONG_TEST_TONE__) {
     const testTone = create('input', { attrs: { type: 'checkbox' } });
@@ -83,15 +132,18 @@ function renderSharing(controller: SharingControllerType, state: ShareStateType,
   const children: Node[] = [];
   const url = `${window.location.origin}/r/${code}`;
 
+  if (state.errorKind !== null) {
+    children.push(create('p', { className: 'error', attrs: { role: 'alert' }, text: userMessageFor(state.errorKind) }));
+  }
+
   children.push(create('p', { className: 'status', text: transportStatusText(state.transportState) }));
   children.push(create('p', { className: 'code-label', text: 'Session code' }));
   children.push(create('p', { className: 'code', text: code }));
 
-  const qr = create('div', { className: 'qr' });
-  // The SVG and the encoded URL are both generated by this app — no untrusted input.
-  qr.innerHTML = renderQrSvg(url);
-  children.push(qr);
+  children.push(qrContainer(url));
   children.push(create('p', { className: 'url', text: url }));
+
+  children.push(visibilityToggle(controller, state.discoverable));
 
   children.push(create('h2', { className: 'subtitle', text: `Listeners (${String(state.viewers.length)})` }));
   const list = create('ul', { className: 'viewers' });
@@ -106,16 +158,36 @@ function renderSharing(controller: SharingControllerType, state: ShareStateType,
   }
   children.push(list);
 
-  children.push(
-    button('Stop', 'btn btn--ghost', (): void => {
-      void controller.stop();
-    }),
-  );
+  children.push(stopButton(controller));
   return children;
 }
 
-function renderApp(root: HTMLElement, controller: SharingControllerType, state: ShareStateType): void {
-  const children: Node[] = [create('h1', { className: 'title', text: 'Airsong Sender' })];
+/** Shown when the server returned a code that fails validation: never echo it, but offer a way out. */
+function renderInvalidCode(controller: SharingControllerType): Node[] {
+  return [
+    create('p', {
+      className: 'error',
+      attrs: { role: 'alert' },
+      text: 'This session can’t be shown. Stop and start sharing again.',
+    }),
+    stopButton(controller),
+  ];
+}
+
+function renderApp(ctx: RenderContextType, state: ShareStateType): void {
+  const { root, controller, ui } = ctx;
+  // Remember what had focus before the re-render, so it can be restored afterwards.
+  const prevActive = document.activeElement;
+  const hadFocusInApp = prevActive instanceof HTMLElement && root.contains(prevActive);
+  const prevFocusKey = prevActive instanceof HTMLElement ? (prevActive.dataset.focusKey ?? null) : null;
+
+  const children: Node[] = [
+    create('h1', {
+      className: 'title',
+      text: 'Airsong Sender',
+      attrs: { 'tabindex': '-1', 'data-focus-key': 'heading' },
+    }),
+  ];
   children.push(create('p', { className: 'mode', text: `Mode: ${canHostLocal() ? 'Web + Local' : 'Web'}` }));
 
   const note = sharingSupportNote();
@@ -123,12 +195,31 @@ function renderApp(root: HTMLElement, controller: SharingControllerType, state: 
     children.push(create('p', { className: 'note', text: note }));
   }
 
-  if (state.phase === SharePhaseEnum.SHARING && state.code !== null) {
-    children.push(...renderSharing(controller, state, state.code));
+  if (state.phase === SharePhaseEnum.SHARING) {
+    if (state.code !== null && isCode(state.code)) {
+      children.push(...renderSharing(controller, state, state.code));
+    } else {
+      children.push(...renderInvalidCode(controller));
+    }
   } else {
-    children.push(...renderStart(controller, state));
+    children.push(...renderStart(controller, state, ui));
   }
+
   mount(root, ...children);
+
+  // Restore focus to the same keyed control if it still exists and is enabled; otherwise, when focus
+  // was inside the app, move it to the heading so it never silently falls back to <body>.
+  let restored = false;
+  if (prevFocusKey !== null) {
+    const target = root.querySelector<HTMLElement>(`[data-focus-key="${prevFocusKey}"]`);
+    if (target !== null && !isDisabled(target)) {
+      target.focus();
+      restored = true;
+    }
+  }
+  if (!restored && hadFocusInApp) {
+    root.querySelector<HTMLElement>('[data-focus-key="heading"]')?.focus();
+  }
 }
 
 function main(): void {
@@ -137,8 +228,9 @@ function main(): void {
     return;
   }
   const controller = createSharingController();
+  const ctx: RenderContextType = { root, controller, ui: { deviceName: '' } };
   controller.subscribe((state): void => {
-    renderApp(root, controller, state);
+    renderApp(ctx, state);
   });
 }
 

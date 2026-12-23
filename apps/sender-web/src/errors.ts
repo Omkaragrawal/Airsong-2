@@ -4,6 +4,8 @@ export enum SenderWebErrorEnum {
   CAPTURE_FAILED = 'CAPTURE_FAILED',
   NO_AUDIO_TRACK = 'NO_AUDIO_TRACK',
   SESSION_FAILED = 'SESSION_FAILED',
+  SESSION_ENDED = 'SESSION_ENDED',
+  VISIBILITY_UPDATE_FAILED = 'VISIBILITY_UPDATE_FAILED',
 }
 
 /** An error with a UI-facing {@link SenderWebErrorEnum} kind and a human-readable message. */
@@ -22,6 +24,8 @@ const USER_MESSAGES: Record<SenderWebErrorEnum, string> = {
   [SenderWebErrorEnum.CAPTURE_FAILED]: 'Sharing was cancelled or blocked. Try again and allow access.',
   [SenderWebErrorEnum.NO_AUDIO_TRACK]: "No audio was shared. In the picker, tick 'Share system/tab audio'.",
   [SenderWebErrorEnum.SESSION_FAILED]: "Couldn't start the session. Check your connection and try again.",
+  [SenderWebErrorEnum.SESSION_ENDED]: 'This session ended. Start sharing again to get a new code.',
+  [SenderWebErrorEnum.VISIBILITY_UPDATE_FAILED]: "Couldn't update visibility. Check your connection and try again.",
 };
 
 /** The message shown to the user for a given error kind. */
