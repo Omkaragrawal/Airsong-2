@@ -1,4 +1,7 @@
+import { errors } from '@adonisjs/core';
+import app from '@adonisjs/core/services/app';
 import router from '@adonisjs/core/services/router';
+import { type HttpContext } from '@adonisjs/core/http';
 import { SessionModeEnum, type InfoResponseType } from '@airsong/protocol';
 
 import { middleware } from '#start/kernel';
@@ -56,5 +59,24 @@ router.delete('/api/sessions/:code/whep/:viewerId', [WhepController, 'leave']);
 /** STUN/TURN servers for the browser's RTCPeerConnection. No token; registered before the catch-all. */
 router.get('/api/ice-servers', [IceServersController, 'index']);
 
-/** Everything else is the built front-end from public/, with a single-page fallback. */
-router.get('*', servePublic);
+/**
+ * Any unknown path under /api (and /api itself) is a JSON 404, never the SPA fallback. These GET routes
+ * (which also cover HEAD) sit just below the real API routes, which are more specific and still match
+ * first; throwing E_ROUTE_NOT_FOUND gives the same JSON 404 the exception handler renders for any
+ * unmatched route, so other methods keep today's behaviour too.
+ */
+const apiNotFound = (ctx: HttpContext): never => {
+  throw new errors.E_ROUTE_NOT_FOUND([ctx.request.method(), ctx.request.url()]);
+};
+router.get('/api', apiNotFound);
+router.get('/api/*', apiNotFound);
+
+/**
+ * Everything else is the built front-end from public/, with a single-page fallback. The handler takes the
+ * public root as a second argument, so the route passes it explicitly rather than let the router fill
+ * that slot with its own.
+ */
+const publicRoot = app.makePath('public');
+router.get('*', (ctx): void => {
+  servePublic(ctx, publicRoot);
+});

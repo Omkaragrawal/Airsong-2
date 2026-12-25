@@ -262,7 +262,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 - [ ] The mode switch exists but shows only **Web** when the host can't run a local server. The Electron host turns on **Local** in Task 13.
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
-- [ ] **Phase 2 check:** the root `build` copies the receiver and sender-web `dist` folders into `apps/server/public`, and the server serves the receiver at `/` and sender-web at `/send/`.
+- [x] **Phase 2 check:** the root `build` copies the receiver and sender-web `dist` folders into `apps/server/public`, and the server serves the receiver at `/` and sender-web at `/send/`.
 
 ### Phase 3 — Server signaling (sessions, SSE, WHEP relay, ICE servers)
 

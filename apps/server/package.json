@@ -16,7 +16,7 @@
     "#ice/*": "./app/ice/*.js"
   },
   "scripts": {
-    "build": "node ace build --tsconfig=tsconfig.build.json",
+    "build": "node scripts/copy_web_apps.ts && node ace build --tsconfig=tsconfig.build.json",
     "dev": "node ace serve --hmr",
     "lint": "eslint --max-warnings=0 . --ext=.ts",
     "start": "node bin/server.js",
