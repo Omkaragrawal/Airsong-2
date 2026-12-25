@@ -7,7 +7,9 @@ import {
   type NearbySessionType,
 } from '@airsong/protocol';
 
+import { MAX_SESSIONS_PER_NETWORK } from '#config/limits';
 import {
+  SessionLimitError,
   SessionRegistry,
   type CreateSessionInputType,
   type SessionRegistryOptionsType,
@@ -586,5 +588,122 @@ test.group('SessionRegistry', (): void => {
 
     assert.isTrue(registry.remove(created.sessionId));
     assert.isNull(registry.byId(created.sessionId));
+  });
+
+  test('enforces MAX_SESSIONS_PER_NETWORK per IPv4 network without storing rejected sessions', ({ assert }): void => {
+    const registry = new SessionRegistry({
+      now: (): number => BASE_NOW_MS,
+      graceMs: DEFAULT_GRACE_MS,
+    });
+    const fullIp = '203.0.113.10';
+    const created: CreateSessionResponseType[] = [];
+
+    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+      created.push(registry.create({ ...DEFAULT_INPUT, name: `Sender ${index}`, discoverable: true, ip: fullIp }));
+    }
+    assert.lengthOf(created, MAX_SESSIONS_PER_NETWORK);
+
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Overflow', discoverable: true, ip: fullIp });
+    }, SessionLimitError);
+
+    const expectedNearby: NearbySessionType[] = created.map((session, index): NearbySessionType => ({
+      code: session.code,
+      name: `Sender ${index}`,
+      platform: DEFAULT_INPUT.platform,
+    }));
+    assert.deepEqual(registry.nearby(fullIp), expectedNearby);
+    for (const session of created) {
+      const view = requireSession(registry.byId(session.sessionId), session.sessionId);
+      assert.equal(view.code, session.code);
+      assert.isTrue(registry.isSenderToken(session.sessionId, session.senderToken));
+    }
+
+    const otherIp = '203.0.113.11';
+    const other = registry.create({ ...DEFAULT_INPUT, name: 'Other Network', discoverable: true, ip: otherIp });
+    assert.isNotNull(registry.byId(other.sessionId));
+  });
+
+  test('shares the per-network limit within one IPv6 /64 and isolates other /64 prefixes', ({ assert }): void => {
+    const registry = new SessionRegistry({
+      now: (): number => BASE_NOW_MS,
+      graceMs: DEFAULT_GRACE_MS,
+    });
+    const subnetA1 = '2001:db8:cafe:1001::1';
+    const subnetA2 = '2001:db8:cafe:1001::2';
+    const subnetB = '2001:db8:cafe:1002::1';
+
+    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+      const ip = index === 0 ? subnetA1 : subnetA2;
+      registry.create({ ...DEFAULT_INPUT, name: `Subnet A ${index}`, ip });
+    }
+
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Overflow A2', ip: subnetA2 });
+    }, SessionLimitError);
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Overflow A1', ip: subnetA1 });
+    }, SessionLimitError);
+
+    const otherSubnet = registry.create({ ...DEFAULT_INPUT, name: 'Subnet B', ip: subnetB });
+    assert.isNotNull(registry.byId(otherSubnet.sessionId));
+  });
+
+  test('frees a network slot on remove or exact expiry without sweep while keeping attached sessions counted', ({
+    assert,
+  }): void => {
+    let nowMs = BASE_NOW_MS;
+    const registry = new SessionRegistry({
+      now: (): number => nowMs,
+      graceMs: DEFAULT_GRACE_MS,
+    });
+
+    const networkOneIp = '203.0.113.20';
+    const networkOneSessions: CreateSessionResponseType[] = [];
+    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+      networkOneSessions.push(registry.create({ ...DEFAULT_INPUT, name: `Net1 ${index}`, ip: networkOneIp }));
+    }
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Net1 Overflow', ip: networkOneIp });
+    }, SessionLimitError);
+
+    const [firstNetworkOne] = networkOneSessions;
+    if (firstNetworkOne === undefined) {
+      throw new Error('Expected at least one session in the first network');
+    }
+    assert.isTrue(registry.remove(firstNetworkOne.sessionId));
+
+    const afterRemove = registry.create({ ...DEFAULT_INPUT, name: 'Net1 Replacement', ip: networkOneIp });
+    assert.isNotNull(registry.byId(afterRemove.sessionId));
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Net1 Full Again', ip: networkOneIp });
+    }, SessionLimitError);
+
+    const networkTwoIp = '203.0.113.21';
+    const expiringSession = registry.create({ ...DEFAULT_INPUT, name: 'Net2 Expiring', ip: networkTwoIp });
+    for (let index = 1; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+      const attached = registry.create({ ...DEFAULT_INPUT, name: `Net2 Attached ${index}`, ip: networkTwoIp });
+      requireConnectionId(registry.attachSender(attached.sessionId), `Net2 Attached ${index}`);
+    }
+
+    nowMs = expiringSession.expiresAt - 1;
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Net2 Before Expiry', ip: networkTwoIp });
+    }, SessionLimitError);
+
+    // An expired session frees its slot at expiresAt even before sweep() removes it.
+    nowMs = expiringSession.expiresAt;
+    const replacement = registry.create({ ...DEFAULT_INPUT, name: 'Net2 Replacement', ip: networkTwoIp });
+    assert.isNotNull(registry.byId(replacement.sessionId));
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Net2 Full After Expiry', ip: networkTwoIp });
+    }, SessionLimitError);
+
+    // An attached sender has no expiry, so all slots stay counted past another grace period.
+    requireConnectionId(registry.attachSender(replacement.sessionId), 'Net2 Replacement');
+    nowMs += DEFAULT_GRACE_MS + DEFAULT_GRACE_MS;
+    assert.throws((): void => {
+      registry.create({ ...DEFAULT_INPUT, name: 'Net2 Attached Still Counts', ip: networkTwoIp });
+    }, SessionLimitError);
   });
 });

@@ -112,6 +112,18 @@ export class PendingOffers {
     }
   }
 
+  /**
+   * Rejects every pending offer with the given code, whatever session it belongs to, and cancels each
+   * offer's timer. Used when the hub shuts down, so no offer is left waiting on a store that is going away.
+   */
+  public rejectAll(code: ErrorCodeEnum): void {
+    // Deleting the current entry during a Map iteration is safe, so finalize() can run inside the loop.
+    for (const record of this.offers.values()) {
+      this.finalize(record);
+      record.reject(new PendingOfferError(code));
+    }
+  }
+
   private expire(viewerId: string): void {
     const record = this.offers.get(viewerId);
     if (record === undefined) {

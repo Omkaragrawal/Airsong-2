@@ -1,4 +1,4 @@
-import { type ErrorCodeEnum } from '@airsong/protocol';
+import { ErrorCodeEnum } from '@airsong/protocol';
 
 import { ServerError } from './server_error.js';
 
@@ -13,9 +13,71 @@ export type ServerErrorEntryType = {
  * Server errors keyed by their id: `C0001-S00001-R00001-M0001` — Controller (4 digits),
  * Service (5), Repository (5, the in-memory stores), Module (4). A zero-filled slot means the
  * error isn't raised by that layer. The id is logged, never sent; clients get `clientCode` and
- * `message`. This starts empty and gains entries as the controllers and services are built.
+ * `message`. It gains entries as controllers and services are built.
  */
-export const ServerErrorConst: Record<string, ServerErrorEntryType> = {};
+export const ServerErrorConst: Record<string, ServerErrorEntryType> = {
+  // Sender auth middleware (Module layer): session checked before token.
+  'C0000-S00000-R00000-M0001': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.SESSION_NOT_FOUND,
+    message: 'Session not found',
+  },
+  'C0000-S00000-R00000-M0002': {
+    httpStatus: 401,
+    clientCode: ErrorCodeEnum.UNAUTHORIZED,
+    message: 'Unauthorized',
+  },
+  // Sessions controller.
+  'C0001-S00000-R00000-M0000': {
+    httpStatus: 400,
+    clientCode: ErrorCodeEnum.BAD_REQUEST,
+    message: 'Invalid request body',
+  },
+  'C0002-S00000-R00000-M0000': {
+    httpStatus: 400,
+    clientCode: ErrorCodeEnum.BAD_REQUEST,
+    message: 'Invalid request body',
+  },
+  'C0003-S00000-R00000-M0000': {
+    httpStatus: 400,
+    clientCode: ErrorCodeEnum.INVALID_SDP,
+    message: 'Invalid SDP',
+  },
+  'C0004-S00000-R00000-M0000': {
+    httpStatus: 400,
+    clientCode: ErrorCodeEnum.BAD_REQUEST,
+    message: 'Invalid request body',
+  },
+  'C0005-S00000-R00000-M0000': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.NOT_FOUND,
+    message: 'No pending offer for this viewer',
+  },
+  'C0006-S00000-R00000-M0000': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.SESSION_NOT_FOUND,
+    message: 'Session not found',
+  },
+  // update: the session expired between the auth check and the change.
+  'C0007-S00000-R00000-M0000': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.SESSION_NOT_FOUND,
+    message: 'Session not found',
+  },
+  // destroy: the session expired between the auth check and the removal.
+  'C0008-S00000-R00000-M0000': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.SESSION_NOT_FOUND,
+    message: 'Session not found',
+  },
+  // store: the network already holds the maximum number of live sessions. No Retry-After — a session
+  // frees up only when a sender disconnects and its grace elapses, so no wait time is known.
+  'C0009-S00000-R00000-M0000': {
+    httpStatus: 429,
+    clientCode: ErrorCodeEnum.RATE_LIMITED,
+    message: 'Too many live sessions on this network',
+  },
+};
 
 const SERVER_ERROR_ID = /^C\d{4}-S\d{5}-R\d{5}-M\d{4}$/;
 

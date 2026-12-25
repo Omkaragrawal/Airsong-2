@@ -10,6 +10,8 @@ import {
   type PlatformEnum,
 } from '@airsong/protocol';
 
+import { MAX_SESSIONS_PER_NETWORK } from '#config/limits';
+
 /** Options for a registry. The clock and grace period are injected so the store never reads real time itself. */
 export type SessionRegistryOptionsType = {
   /**
@@ -52,6 +54,18 @@ type SessionRecordType = {
   connectionId: number | null;
 };
 
+/**
+ * Thrown by {@link SessionRegistry.create} when the caller's network already holds
+ * {@link MAX_SESSIONS_PER_NETWORK} live sessions. The message carries no IP or network key, since it may
+ * be logged upstream; the controller turns it into a 429.
+ */
+export class SessionLimitError extends Error {
+  public constructor() {
+    super('Network session limit reached');
+    this.name = 'SessionLimitError';
+  }
+}
+
 /** Random bytes behind each sender token, before base64url encoding. */
 const TOKEN_BYTES = 32;
 
@@ -83,6 +97,14 @@ export class SessionRegistry {
   }
 
   public create(input: CreateSessionInputType): CreateSessionResponseType {
+    const key = this.networkKeyFor(input.ip);
+    // Cap live sessions per network before allocating anything (no token, code or stored record on a
+    // rejection). The creation rate limit alone can't bound this: a session lives as long as its sender
+    // stays connected.
+    if (this.liveSessionCountForNetwork(key) >= MAX_SESSIONS_PER_NETWORK) {
+      throw new SessionLimitError();
+    }
+
     const sessionId = randomUUID();
     const senderToken = randomBytes(TOKEN_BYTES).toString('base64url');
     const code = this.allocateCode();
@@ -96,7 +118,7 @@ export class SessionRegistry {
       platform: input.platform,
       discoverable: input.discoverable,
       tokenDigest: createHash('sha256').update(senderToken).digest(),
-      networkKey: this.networkKeyFor(input.ip),
+      networkKey: key,
       expiresAt,
       connectionId: null,
     };
@@ -229,6 +251,19 @@ export class SessionRegistry {
   private isExpired(record: SessionRecordType): boolean {
     // A null expiry means a sender is attached, so the session never expires on its own.
     return record.expiresAt !== null && this.now() >= record.expiresAt;
+  }
+
+  private liveSessionCountForNetwork(key: string | null): number {
+    // Counts live sessions sharing this network key, the way nearby() scans — but without the
+    // `discoverable` filter, since the cap covers every live session. All records with a null key (a
+    // non-IP address) share one bucket, so they count together as a single network.
+    let count = 0;
+    for (const record of this.sessions.values()) {
+      if (record.networkKey === key && !this.isExpired(record)) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private networkKeyFor(ip: string): string | null {

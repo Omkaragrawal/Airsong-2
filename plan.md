@@ -277,16 +277,17 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 - [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 6: Sender endpoints and SSE**
-- [ ] `app/controllers/sessions_controller.ts`: `store`, `update` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
-- [ ] The `SessionRegistry` clock is `performance.timeOrigin + performance.now()`, not `Date.now()`, because the system clock can be set back while the server runs.
-- [ ] `app/sessions/sse.ts`: a `PassThrough` stream sent with `response.stream(...)`.
-  - Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
+- [x] `app/controllers/sessions_controller.ts`: `store`, `update` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
+- [x] The `SessionRegistry` clock is `performance.timeOrigin + performance.now()`, not `Date.now()`, because the system clock can be set back while the server runs.
+- [x] SSE stream: a Node `Readable` built and driven by `app/sessions/signaling_hub.ts` (`openStream`), returned to the controller's `events` handler and sent with `response.stream(...)`. There is no `app/sessions/sse.ts`; the hub owns the stream so it can push frames, cap unread backpressure, and destroy it on shutdown.
+  - Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no` (set in `sessions_controller.ts` `events`).
   - `PING` every 15 s, and `detachSender` on close.
-  - Make sure no compression middleware buffers this route.
-- [ ] `POST /api/sessions/:id/answers/:viewerId` resolves the pending offer.
-- [ ] `PATCH /api/sessions/:id` (Bearer) updates `discoverable` on the live session, validated by `updateSessionSchema` from `@airsong/protocol` → 204. Antigravity writes its functional test first (test-first), like the other sender endpoints — not implemented in PR #5.
-- [ ] Rate limits: 10 session creations per IP per minute.
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+  - No compression middleware is registered, so nothing buffers this route.
+- [x] `POST /api/sessions/:id/answers/:viewerId` resolves the pending offer.
+- [x] `PATCH /api/sessions/:id` (Bearer) updates `discoverable` on the live session, validated by `updateSessionSchema` from `@airsong/protocol` → 204. Antigravity writes its functional test first (test-first), like the other sender endpoints — not implemented in PR #5.
+- [x] Rate limits: 10 session creations per IP per minute.
+- [x] At most 50 live sessions per network (`MAX_SESSIONS_PER_NETWORK` in `apps/server/config/limits.ts`); the next creation gets 429 `RATE_LIMITED`.
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 7: Receiver WHEP endpoints and discovery**
 - [ ] `app/controllers/whep_controller.ts`: `POST /api/sessions/:code/whep`:
@@ -422,7 +423,7 @@ This phase back-fills the suites for work finished before the test-first rule. A
 - [x] pending offers time out and resolve exactly once
 
 **Tests for Task 6: Sender endpoints and SSE (Japa functional)**
-- [ ] Create → open SSE (read the raw stream in the test) → receive `PING`. A wrong token gets 401.
+- [x] Create → open SSE (read the raw stream in the test) → receive `PING`. A wrong token gets 401. (Covered by `tests/functional/sender_endpoints.spec.ts`, `tests/functional/server_process.spec.ts`, and `tests/unit/signaling_hub.spec.ts`, which also cover supersede/removeSession/close teardown, the 1 MiB unread-backpressure drop, the log-leak guard, and graceful SIGTERM shutdown.)
 
 **Tests for Task 7: Receiver WHEP endpoints and discovery (Japa functional)**
 - [ ] **Full relay test:** a fake sender opens the SSE stream, the test POSTs an offer as the receiver, the fake sender POSTs an answer, and the receiver gets 201 with that SDP. Also test: timeout → 504, and two clients from the same IP see each other in `nearby` while one from another IP doesn't.

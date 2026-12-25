@@ -20,6 +20,8 @@ export default defineConfig({
       environment: ['repl', 'test'],
     },
     (): Promise<typeof import('@adonisjs/cors/cors_provider')> => import('@adonisjs/cors/cors_provider'),
+    (): Promise<typeof import('@adonisjs/limiter/limiter_provider')> => import('@adonisjs/limiter/limiter_provider'),
+    (): Promise<typeof import('#providers/signaling_provider')> => import('#providers/signaling_provider'),
   ],
 
   /**

@@ -1,4 +1,5 @@
 import env from '#start/env';
+import { type HttpContext } from '@adonisjs/core/http';
 import { defineConfig } from '@adonisjs/cors';
 
 /**
@@ -11,16 +12,24 @@ const allowedOrigins = env
   .map((origin) => origin.trim())
   .filter((origin) => origin.length > 0);
 
+/** True for the sender endpoints that browsers reach cross-origin: the sessions tree and ice-servers. */
+function isSenderPath(ctx: HttpContext): boolean {
+  const path = ctx.request.url();
+  return path === '/api/sessions' || path.startsWith('/api/sessions/') || path === '/api/ice-servers';
+}
+
 /**
- * CORS is applied as named middleware on the sender endpoints only (sessions and
- * ice-servers). Receivers are same-origin and don't need it.
+ * CORS runs as server middleware (before the body parser), scoped to the sender endpoints, so it answers
+ * preflights and still sets Access-Control-Allow-Origin on errors raised before the route — malformed
+ * JSON, a 413, a 429. Receivers are same-origin and get no CORS. Retry-After is exposed so a browser can
+ * read it on a 429 cross-origin.
  */
 const corsConfig = defineConfig({
-  enabled: true,
+  enabled: isSenderPath,
   origin: allowedOrigins,
-  methods: ['GET', 'HEAD', 'POST', 'DELETE'],
+  methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   headers: true,
-  exposeHeaders: ['Location'],
+  exposeHeaders: ['Location', 'Retry-After'],
   credentials: false,
   maxAge: 90,
 });

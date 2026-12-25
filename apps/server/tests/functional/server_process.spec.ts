@@ -1,0 +1,434 @@
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { createServer as createNetServer } from 'node:net';
+import { type Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { test } from '@japa/runner';
+import {
+  createSessionResponseSchema,
+  PlatformEnum,
+  SseEventEnum,
+  type CreateSessionResponseType,
+} from '@airsong/protocol';
+
+const TEST_APP_KEY = 'test-only-app-key-do-not-use-in-production-0000';
+const SERVER_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const TEST_TIMEOUT_MS = 20_000;
+const HEALTH_TIMEOUT_MS = 10_000;
+const HEALTH_POLL_INTERVAL_MS = 50;
+const SHUTDOWN_TIMEOUT_MS = 4_000;
+const REQUEST_TIMEOUT_MS = 4_000;
+
+type ExitResultType = {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+};
+
+type SseFrameType = {
+  event: string;
+  data: string;
+};
+
+type SseStreamClientType = {
+  nextFrame: () => Promise<SseFrameType>;
+  readUntilEnd: () => Promise<void>;
+  close: () => Promise<void>;
+};
+
+type SpawnedServerType = {
+  baseUrl: string;
+  sendSigterm: () => boolean;
+  waitForClose: (timeoutMs: number) => Promise<ExitResultType>;
+  logs: () => string;
+  killAndWait: () => Promise<void>;
+};
+
+function delay(ms: number): Promise<void> {
+  return new Promise<void>((resolve): void => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function withTimeout<ResultType>(label: string, ms: number, promise: Promise<ResultType>): Promise<ResultType> {
+  const signal = AbortSignal.timeout(ms);
+  return new Promise<ResultType>((resolve, reject): void => {
+    if (signal.aborted) {
+      reject(new Error(`${label} timed out after ${ms} ms`));
+      return;
+    }
+    const onAbort = (): void => {
+      reject(new Error(`${label} timed out after ${ms} ms`));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value): void => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown): void => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error instanceof Error ? error : new Error(String(error), { cause: error }));
+      },
+    );
+  });
+}
+
+function findFreePort(): Promise<number> {
+  return new Promise<number>((resolve, reject): void => {
+    const probe = createNetServer();
+    probe.unref();
+    probe.once('error', (error: Error): void => {
+      reject(error);
+    });
+    probe.listen(0, '127.0.0.1', (): void => {
+      const address = probe.address();
+      if (address === null || typeof address === 'string') {
+        probe.close((): void => {
+          reject(new Error('Expected numeric TCP port from loopback probe server'));
+        });
+        return;
+      }
+      const { port } = address;
+      probe.close((closeError): void => {
+        if (closeError !== undefined) {
+          reject(closeError);
+          return;
+        }
+        resolve(port);
+      });
+    });
+  });
+}
+
+function parseSseFrame(rawFrame: string): SseFrameType {
+  const lines = rawFrame.split('\n');
+  let eventName = '';
+  const dataLines: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('event:')) {
+      eventName = line.slice('event:'.length).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice('data:'.length).trimStart());
+    }
+  }
+  return { event: eventName, data: dataLines.join('\n') };
+}
+
+async function openSseStream(
+  url: string,
+  token: string,
+  openClients: Set<SseStreamClientType>,
+): Promise<SseStreamClientType> {
+  const controller = new AbortController();
+  const response = await withTimeout(
+    `Opening SSE stream ${url}`,
+    REQUEST_TIMEOUT_MS,
+    fetch(url, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }),
+  );
+  if (response.status !== 200 || response.body === null) {
+    await response.body?.cancel();
+    throw new Error(`Expected 200 SSE stream from ${url}, received ${response.status}`);
+  }
+
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  const frames: SseFrameType[] = [];
+  let closed = false;
+
+  const parseBufferedFrames = (): void => {
+    for (;;) {
+      const separatorIndex = buffer.indexOf('\n\n');
+      if (separatorIndex === -1) {
+        break;
+      }
+      const rawFrame = buffer.slice(0, separatorIndex);
+      buffer = buffer.slice(separatorIndex + 2);
+      if (rawFrame.length > 0) {
+        frames.push(parseSseFrame(rawFrame));
+      }
+    }
+  };
+
+  const nextFrame = async (): Promise<SseFrameType> => {
+    while (frames.length === 0) {
+      const chunk = await withTimeout('Reading SSE stream chunk', REQUEST_TIMEOUT_MS, reader.read());
+      if (chunk.done) {
+        parseBufferedFrames();
+        const remaining = frames.shift();
+        if (remaining !== undefined) {
+          return remaining;
+        }
+        throw new Error('SSE stream ended before receiving expected frame');
+      }
+      buffer += chunk.value;
+      parseBufferedFrames();
+    }
+    const frame = frames.shift();
+    if (frame === undefined) {
+      throw new Error('Expected parsed SSE frame');
+    }
+    return frame;
+  };
+
+  const readUntilEnd = async (): Promise<void> => {
+    for (;;) {
+      const chunk = await withTimeout('Waiting for SSE stream end', SHUTDOWN_TIMEOUT_MS, reader.read());
+      if (chunk.done) {
+        return;
+      }
+    }
+  };
+
+  const close = async (): Promise<void> => {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    controller.abort();
+    try {
+      await reader.cancel();
+    } catch {
+      // Aborted streams reject cancel; nothing else to clean up.
+    }
+  };
+
+  const client: SseStreamClientType = { nextFrame, readUntilEnd, close };
+  openClients.add(client);
+  return client;
+}
+
+async function waitForHealth(baseUrl: string, hasExited: () => boolean, logs: () => string): Promise<void> {
+  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (hasExited()) {
+      throw new Error(`Server exited before answering /api/health. Logs:\n${logs()}`);
+    }
+    try {
+      const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(500) });
+      await response.body?.cancel();
+      if (response.status === 200) {
+        return;
+      }
+    } catch {
+      // Server may still be listening-up; keep polling until the deadline.
+    }
+    await delay(HEALTH_POLL_INTERVAL_MS);
+  }
+  throw new Error(`Server did not answer GET /api/health within ${HEALTH_TIMEOUT_MS} ms. Logs:\n${logs()}`);
+}
+
+async function startServerProcess(): Promise<SpawnedServerType> {
+  const port = await findFreePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const env: NodeJS.ProcessEnv = {
+    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
+    NODE_ENV: 'production',
+    HOST: '127.0.0.1',
+    PORT: String(port),
+    LOG_LEVEL: 'info',
+    APP_KEY: TEST_APP_KEY,
+    APP_URL: baseUrl,
+    TRUST_PROXY: 'loopback',
+    ALLOWED_ORIGINS: '',
+  };
+
+  const child: ChildProcessByStdio<null, Readable, Readable> = spawn(
+    process.execPath,
+    ['--import=@poppinss/ts-exec', 'bin/server.ts'],
+    {
+      cwd: SERVER_ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+
+  const stdoutChunks: Uint8Array[] = [];
+  const stderrChunks: Uint8Array[] = [];
+  const collectChunk = (target: Uint8Array[], chunk: unknown): void => {
+    if (chunk instanceof Uint8Array) {
+      target.push(chunk);
+    } else if (typeof chunk === 'string') {
+      target.push(Buffer.from(chunk, 'utf8'));
+    }
+  };
+  child.stdout.on('data', (chunk: unknown): void => {
+    collectChunk(stdoutChunks, chunk);
+  });
+  child.stderr.on('data', (chunk: unknown): void => {
+    collectChunk(stderrChunks, chunk);
+  });
+
+  let exited = false;
+  child.once('exit', (): void => {
+    exited = true;
+  });
+
+  const closePromise = new Promise<ExitResultType>((resolve, reject): void => {
+    child.once('error', (error: Error): void => {
+      exited = true;
+      reject(error);
+    });
+    child.once('close', (code: number | null, signal: NodeJS.Signals | null): void => {
+      exited = true;
+      resolve({ code, signal });
+    });
+  });
+
+  const logs = (): string => {
+    const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+    const stderr = Buffer.concat(stderrChunks).toString('utf8');
+    return `${stdout}\n${stderr}`;
+  };
+
+  const waitForClose = (timeoutMs: number): Promise<ExitResultType> => {
+    return withTimeout('Waiting for server process to close', timeoutMs, closePromise);
+  };
+
+  const killAndWait = async (): Promise<void> => {
+    if (!exited) {
+      child.kill('SIGKILL');
+    }
+    try {
+      await waitForClose(SHUTDOWN_TIMEOUT_MS);
+    } catch {
+      // Ensure teardown does not mask an earlier test failure if SIGKILL close timed out.
+    }
+  };
+
+  const spawned: SpawnedServerType = {
+    baseUrl,
+    sendSigterm: (): boolean => child.kill('SIGTERM'),
+    waitForClose,
+    logs,
+    killAndWait,
+  };
+
+  try {
+    await waitForHealth(baseUrl, (): boolean => exited, logs);
+  } catch (error: unknown) {
+    await killAndWait();
+    throw error;
+  }
+
+  return spawned;
+}
+
+async function createSession(baseUrl: string): Promise<CreateSessionResponseType> {
+  const response = await fetch(`${baseUrl}/api/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Process Test',
+      platform: PlatformEnum.LINUX,
+      discoverable: false,
+    }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (response.status !== 201) {
+    const text = await response.text();
+    throw new Error(`Expected 201 creating session, got ${response.status}: ${text}`);
+  }
+  return createSessionResponseSchema.parse(await response.json());
+}
+
+test.group('Server process', (group): void => {
+  group.each.timeout(TEST_TIMEOUT_MS);
+
+  let activeServer: SpawnedServerType | null = null;
+  let openClients: Set<SseStreamClientType>;
+
+  group.each.setup((): void => {
+    openClients = new Set<SseStreamClientType>();
+  });
+
+  group.each.teardown(async (): Promise<void> => {
+    for (const client of openClients) {
+      await client.close();
+    }
+    if (activeServer !== null) {
+      await activeServer.killAndWait();
+      activeServer = null;
+    }
+  });
+
+  test('streams PING on a real child server and exits with code 0 on SIGTERM', async ({ assert }): Promise<void> => {
+    activeServer = await startServerProcess();
+    const created = await createSession(activeServer.baseUrl);
+    const sse = await openSseStream(
+      `${activeServer.baseUrl}/api/sessions/${created.sessionId}/events`,
+      created.senderToken,
+      openClients,
+    );
+
+    const firstFrame = await sse.nextFrame();
+    assert.equal(firstFrame.event, SseEventEnum.PING);
+    assert.deepEqual(JSON.parse(firstFrame.data) as unknown, {});
+
+    assert.isTrue(activeServer.sendSigterm());
+    await sse.readUntilEnd();
+
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+    assert.isNull(exitResult.signal);
+  });
+
+  test('writes no markers, sender tokens, or session codes to stdout or stderr', async ({ assert }): Promise<void> => {
+    activeServer = await startServerProcess();
+    const created = await createSession(activeServer.baseUrl);
+
+    const bodyMarker = 'airsong-log-marker-json-91a2';
+    const pathMarker = 'airsong-log-marker-path-48b3';
+    const tokenMarker = 'airsong-log-marker-auth-73c4';
+    const sdpMarker = 'airsong-log-marker-sdp-65d5';
+
+    const malformedRes = await fetch(`${activeServer.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: `{"name":"${bodyMarker}`,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    await malformedRes.body?.cancel();
+    assert.equal(malformedRes.status, 400);
+
+    const unknownPathRes = await fetch(`${activeServer.baseUrl}/api/${pathMarker}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    await unknownPathRes.body?.cancel();
+    assert.equal(unknownPathRes.status, 404);
+
+    const badTokenRes = await fetch(`${activeServer.baseUrl}/api/sessions/${created.sessionId}`, {
+      method: 'PATCH',
+      headers: { 'authorization': `Bearer ${tokenMarker}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ discoverable: false }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    await badTokenRes.body?.cancel();
+    assert.equal(badTokenRes.status, 401);
+
+    const badSdpRes = await fetch(`${activeServer.baseUrl}/api/sessions/${created.sessionId}/answers/viewer-1`, {
+      method: 'POST',
+      headers: { 'authorization': `Bearer ${created.senderToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sdp: `not-an-sdp-${sdpMarker}` }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    await badSdpRes.body?.cancel();
+    assert.equal(badSdpRes.status, 400);
+
+    assert.isTrue(activeServer.sendSigterm());
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+
+    const output = activeServer.logs();
+    assert.isFalse(output.includes(bodyMarker), 'Server logs must not contain malformed request body marker');
+    assert.isFalse(output.includes(pathMarker), 'Server logs must not contain unknown path marker');
+    assert.isFalse(output.includes(tokenMarker), 'Server logs must not contain invalid bearer token marker');
+    assert.isFalse(output.includes(sdpMarker), 'Server logs must not contain invalid SDP marker');
+    assert.isFalse(output.includes(created.senderToken), 'Server logs must not contain session senderToken');
+    assert.isFalse(output.includes(created.code), 'Server logs must not contain session code');
+  });
+});
