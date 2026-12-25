@@ -290,16 +290,16 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 - [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 7: Receiver WHEP endpoints and discovery**
-- [ ] `app/controllers/whep_controller.ts`: `POST /api/sessions/:code/whep`:
+- [x] `app/controllers/whep_controller.ts`: `POST /api/sessions/:code/whep`:
   1. validate the SDP
   2. create a pending offer
   3. push the `OFFER` SSE event to the sender
   4. wait for the answer → `201` with `Content-Type: application/sdp` and a `Location` header
   5. `504` on timeout, `404` if the session is unknown or the sender is gone
-- [ ] `DELETE …/whep/:viewerId` sends a `VIEWER_LEFT` event.
-- [ ] `GET /api/sessions/nearby` and `GET /api/sessions/:code`.
-- [ ] Rate limit: 20 failed code lookups per IP per minute.
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+- [x] `DELETE …/whep/:viewerId` sends a `VIEWER_LEFT` event.
+- [x] `GET /api/sessions/nearby` and `GET /api/sessions/:code`.
+- [x] Rate limit: 20 failed code lookups per network per minute (`MAX_FAILED_LOOKUPS` in `apps/server/config/limits.ts`), counted across `GET /api/sessions/:code` and the WHEP offer; after that, lookups on either get 429 `RATE_LIMITED`.
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 8: ICE servers endpoint**
 - [ ] Env vars:
@@ -426,7 +426,7 @@ This phase back-fills the suites for work finished before the test-first rule. A
 - [x] Create → open SSE (read the raw stream in the test) → receive `PING`. A wrong token gets 401. (Covered by `tests/functional/sender_endpoints.spec.ts`, `tests/functional/server_process.spec.ts`, and `tests/unit/signaling_hub.spec.ts`, which also cover supersede/removeSession/close teardown, the 1 MiB unread-backpressure drop, the log-leak guard, and graceful SIGTERM shutdown.)
 
 **Tests for Task 7: Receiver WHEP endpoints and discovery (Japa functional)**
-- [ ] **Full relay test:** a fake sender opens the SSE stream, the test POSTs an offer as the receiver, the fake sender POSTs an answer, and the receiver gets 201 with that SDP. Also test: timeout → 504, and two clients from the same IP see each other in `nearby` while one from another IP doesn't.
+- [x] **Full relay test:** a fake sender opens the SSE stream, the test POSTs an offer as the receiver, the fake sender POSTs an answer, and the receiver gets 201 with that SDP. Also test: timeout → 504, and two clients from the same IP see each other in `nearby` while one from another IP doesn't. (Covered by `tests/functional/receiver_endpoints.spec.ts` and `tests/functional/server_process.spec.ts`, which also cover `nearby`/summary and their 404s, the per-network failed-lookup limit counted across summary and WHEP (including a single pipelined burst), a receiver disconnecting mid-offer, and answering a waiting keep-alive receiver with 404 on SIGTERM.)
 
 **Tests for Task 8: ICE servers endpoint (Japa)**
 - [ ] Default is STUN only, the HMAC verifies, and static credentials pass through.

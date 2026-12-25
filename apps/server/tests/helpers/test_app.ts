@@ -6,14 +6,18 @@ import { type ApplicationService } from '@adonisjs/core/types';
 
 import { type SignalingHub } from '#sessions/signaling_hub';
 
+export type HubFactoryType = () => SignalingHub | Promise<SignalingHub>;
+
 export type TestAppType = {
   readonly baseUrl: string;
-  swapHub: (hub: SignalingHub) => void;
+  swapHub: (hubOrFactory: SignalingHub | HubFactoryType) => void;
   restoreHub: () => void;
+  waitForSocketClose: (remotePort: number) => Promise<void>;
   shutdown: () => Promise<void>;
 };
 
 const TEST_APP_KEY = 'test-only-app-key-do-not-use-in-production-0000';
+const SOCKET_CLOSE_TIMEOUT_MS = 5_000;
 
 let bootedTestAppPromise: Promise<TestAppType> | null = null;
 
@@ -130,11 +134,41 @@ async function bootTestApp(): Promise<TestAppType> {
   let shutDown = false;
   return {
     baseUrl,
-    swapHub: (hub: SignalingHub): void => {
-      app.container.swap(SignalingHubClass, (): SignalingHub => hub);
+    swapHub: (hubOrFactory: SignalingHub | HubFactoryType): void => {
+      const factory: HubFactoryType =
+        typeof hubOrFactory === 'function' ? hubOrFactory : (): SignalingHub => hubOrFactory;
+      app.container.swap(SignalingHubClass, factory);
     },
     restoreHub: (): void => {
       app.container.restore(SignalingHubClass);
+    },
+    waitForSocketClose: (remotePort: number): Promise<void> => {
+      let target: Socket | undefined;
+      for (const socket of sockets) {
+        if (socket.remotePort === remotePort) {
+          target = socket;
+          break;
+        }
+      }
+      if (target === undefined) {
+        return Promise.resolve();
+      }
+      const trackedSocket = target;
+      return new Promise<void>((resolve, reject): void => {
+        const signal = AbortSignal.timeout(SOCKET_CLOSE_TIMEOUT_MS);
+        const onClose = (): void => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        };
+        const onAbort = (): void => {
+          trackedSocket.off('close', onClose);
+          reject(
+            new Error(`Server socket for client port ${remotePort} did not close within ${SOCKET_CLOSE_TIMEOUT_MS} ms`),
+          );
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        trackedSocket.once('close', onClose);
+      });
     },
     shutdown: async (): Promise<void> => {
       if (shutDown) {
@@ -154,4 +188,24 @@ async function bootTestApp(): Promise<TestAppType> {
 export function startTestApp(): Promise<TestAppType> {
   bootedTestAppPromise ??= bootTestApp();
   return bootedTestAppPromise;
+}
+
+/**
+ * Shuts down the shared AdonisJS test application if it was started in this process.
+ */
+export async function stopTestApp(): Promise<void> {
+  if (bootedTestAppPromise === null) {
+    return;
+  }
+  const appPromise = bootedTestAppPromise;
+  bootedTestAppPromise = null;
+  let app: TestAppType;
+  try {
+    app = await appPromise;
+  } catch {
+    // Boot failed before returning a handle, so bootTestApp already cleaned up.
+    return;
+  }
+  // Shut down outside the try, so a shutdown error surfaces instead of being swallowed.
+  await app.shutdown();
 }

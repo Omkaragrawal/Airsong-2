@@ -22,6 +22,9 @@ const SWEEP_MS = 5_000;
  */
 const SHUTDOWN_BACKSTOP_MS = 5_000;
 
+/** How often, during shutdown, to close connections that have newly gone idle so the server can finish closing. */
+const SHUTDOWN_SWEEP_MS = 50;
+
 /**
  * Registers the application's single {@link SignalingHub} as a container singleton keyed by the class,
  * wired to production clocks and timers, and arranges for it to close cleanly on shutdown.
@@ -73,6 +76,19 @@ export default class SignalingProvider {
       const httpServer = await this.app.container.make('server');
       const nodeServer = httpServer.getNodeServer();
       if (nodeServer !== undefined) {
+        // server.close() only closes the connections idle at the instant it is called. A kept-alive socket
+        // that finishes its in-flight request and goes idle *after* that is not swept, so it would otherwise
+        // linger until the backstop below. Re-sweep on a short interval so each connection is closed as soon
+        // as it goes idle and the server's close() can finish promptly. Unref'd so it never keeps the process
+        // alive; cleared on the server's 'close', the moment there is nothing left to sweep.
+        const sweep = setInterval((): void => {
+          nodeServer.closeIdleConnections();
+        }, SHUTDOWN_SWEEP_MS);
+        sweep.unref();
+        nodeServer.once('close', (): void => {
+          clearInterval(sweep);
+        });
+
         const backstop = setTimeout((): void => {
           nodeServer.closeAllConnections();
         }, SHUTDOWN_BACKSTOP_MS);

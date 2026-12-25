@@ -1,27 +1,39 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { type Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { test } from '@japa/runner';
 import {
   createSessionResponseSchema,
+  ErrorCodeEnum,
   PlatformEnum,
   SseEventEnum,
   type CreateSessionResponseType,
 } from '@airsong/protocol';
 
+import { TEST_TIMEOUT_MS } from '../helpers/http.js';
+
 const TEST_APP_KEY = 'test-only-app-key-do-not-use-in-production-0000';
 const SERVER_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const TEST_TIMEOUT_MS = 20_000;
 const HEALTH_TIMEOUT_MS = 10_000;
 const HEALTH_POLL_INTERVAL_MS = 50;
 const SHUTDOWN_TIMEOUT_MS = 4_000;
+const FAST_SHUTDOWN_TIMEOUT_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 4_000;
+const VALID_SDP = 'v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=Airsong\r\nt=0 0\r\n';
 
 type ExitResultType = {
   code: number | null;
   signal: NodeJS.Signals | null;
 };
+
+type KeepAliveResponseType = {
+  status: number;
+  body: string;
+};
+
+type SettledKeepAliveResultType = { ok: true; response: KeepAliveResponseType } | { ok: false; error: unknown };
 
 type SseFrameType = {
   event: string;
@@ -333,6 +345,64 @@ async function createSession(baseUrl: string): Promise<CreateSessionResponseType
   return createSessionResponseSchema.parse(await response.json());
 }
 
+function startWhepPostWithAgent(options: {
+  baseUrl: string;
+  code: string;
+  sdp: string;
+  agent: HttpAgent;
+}): Promise<SettledKeepAliveResultType> {
+  return new Promise<SettledKeepAliveResultType>((resolve): void => {
+    let settled = false;
+    const finish = (result: SettledKeepAliveResultType): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve(result);
+    };
+
+    const req = httpRequest(
+      `${options.baseUrl}/api/sessions/${options.code}/whep`,
+      {
+        method: 'POST',
+        agent: options.agent,
+        headers: {
+          'content-type': 'application/sdp',
+          'content-length': String(Buffer.byteLength(options.sdp, 'utf8')),
+        },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      },
+      (res): void => {
+        const chunks: Uint8Array[] = [];
+        res.on('data', (chunk: unknown): void => {
+          if (chunk instanceof Uint8Array) {
+            chunks.push(chunk);
+          } else if (typeof chunk === 'string') {
+            chunks.push(Buffer.from(chunk, 'utf8'));
+          }
+        });
+        res.on('error', (error: Error): void => {
+          finish({ ok: false, error });
+        });
+        res.once('end', (): void => {
+          finish({
+            ok: true,
+            response: {
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString('utf8'),
+            },
+          });
+        });
+      },
+    );
+
+    req.on('error', (error: Error): void => {
+      finish({ ok: false, error });
+    });
+    req.end(options.sdp);
+  });
+}
+
 test.group('Server process', (group): void => {
   group.each.timeout(TEST_TIMEOUT_MS);
 
@@ -430,5 +500,68 @@ test.group('Server process', (group): void => {
     assert.isFalse(output.includes(sdpMarker), 'Server logs must not contain invalid SDP marker');
     assert.isFalse(output.includes(created.senderToken), 'Server logs must not contain session senderToken');
     assert.isFalse(output.includes(created.code), 'Server logs must not contain session code');
+  });
+
+  test('answers waiting keep-alive WHEP receiver with 404 and exits within 2 seconds on SIGTERM', async ({
+    assert,
+  }): Promise<void> => {
+    activeServer = await startServerProcess();
+    const created = await createSession(activeServer.baseUrl);
+    const sse = await openSseStream(
+      `${activeServer.baseUrl}/api/sessions/${created.sessionId}/events`,
+      created.senderToken,
+      openClients,
+    );
+
+    const firstFrame = await sse.nextFrame();
+    assert.equal(firstFrame.event, SseEventEnum.PING);
+
+    // Use a keep-alive agent so the client keeps the socket open rather than masking a shutdown hang.
+    const agent = new HttpAgent({ keepAlive: true });
+    let whepPromise: Promise<SettledKeepAliveResultType> | null = null;
+    try {
+      whepPromise = startWhepPostWithAgent({
+        baseUrl: activeServer.baseUrl,
+        code: created.code,
+        sdp: VALID_SDP,
+        agent,
+      });
+
+      let offerFrame = await sse.nextFrame();
+      for (;;) {
+        if (offerFrame.event !== (SseEventEnum.PING as string)) {
+          break;
+        }
+        offerFrame = await sse.nextFrame();
+      }
+      assert.equal(offerFrame.event, SseEventEnum.OFFER);
+
+      assert.isTrue(activeServer.sendSigterm());
+
+      const settled = await whepPromise;
+      if (!settled.ok) {
+        throw new Error('Expected 404 response for waiting WHEP receiver on SIGTERM', { cause: settled.error });
+      }
+      assert.equal(settled.response.status, 404);
+      const parsedBody: unknown = JSON.parse(settled.response.body);
+      assert.isObject(parsedBody);
+      assert.isNotNull(parsedBody);
+      const record = parsedBody as Record<string, unknown>;
+      assert.sameMembers(Object.keys(record), ['code', 'message']);
+      assert.equal(record.code, ErrorCodeEnum.SESSION_NOT_FOUND);
+      assert.isString(record.message);
+
+      await sse.readUntilEnd();
+
+      // Waiting for 2 seconds proves exit happens cleanly without needing the 5-second connection backstop.
+      const exitResult = await activeServer.waitForClose(FAST_SHUTDOWN_TIMEOUT_MS);
+      assert.equal(exitResult.code, 0);
+      assert.isNull(exitResult.signal);
+    } finally {
+      agent.destroy();
+      if (whepPromise !== null) {
+        await whepPromise;
+      }
+    }
   });
 });

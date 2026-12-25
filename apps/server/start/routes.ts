@@ -8,6 +8,12 @@ import { servePublic } from '#static/serve_public';
 const SessionsController = (): Promise<typeof import('#controllers/sessions_controller')> =>
   import('#controllers/sessions_controller');
 
+/** Lazily loaded, like the sender controller, so nothing is imported until a receiver route is hit. */
+const DiscoveryController = (): Promise<typeof import('#controllers/discovery_controller')> =>
+  import('#controllers/discovery_controller');
+const WhepController = (): Promise<typeof import('#controllers/whep_controller')> =>
+  import('#controllers/whep_controller');
+
 /** This server's version, reported by `GET /api/info`. */
 const SERVER_VERSION = '0.0.0';
 
@@ -34,6 +40,16 @@ router.delete('/api/sessions/:id', [SessionsController, 'destroy']).use(middlewa
 // response that can carry no body.
 router.route('/api/sessions/:id/events', ['GET'], [SessionsController, 'events']).use(middleware.senderAuth());
 router.post('/api/sessions/:id/answers/:viewerId', [SessionsController, 'answer']).use(middleware.senderAuth());
+
+/**
+ * Receiver signaling endpoints, keyed by the session code and open to any origin without a token.
+ * `nearby` is registered before `:code` so the literal path is never matched as a code. All are
+ * registered before the catch-all so the SPA fallback never shadows them.
+ */
+router.get('/api/sessions/nearby', [DiscoveryController, 'nearby']);
+router.get('/api/sessions/:code', [DiscoveryController, 'summary']);
+router.post('/api/sessions/:code/whep', [WhepController, 'offer']);
+router.delete('/api/sessions/:code/whep/:viewerId', [WhepController, 'leave']);
 
 /** Everything else is the built front-end from public/, with a single-page fallback. */
 router.get('*', servePublic);

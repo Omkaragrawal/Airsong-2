@@ -2,9 +2,9 @@ import { defineConfig, stores } from '@adonisjs/limiter';
 import { type InferLimiters } from '@adonisjs/limiter/types';
 
 /**
- * Rate limiting uses a single in-memory store. The only limit is on session creation, which is
- * per-process state that needs no Redis or database, so `memory` is the one store and the default.
- * No env var selects it.
+ * Rate limiting uses a single in-memory store. Every limit it backs — session creation and the
+ * receiver's failed code lookups — is per-process state that needs no Redis or database, so `memory`
+ * is the one store and the default. No env var selects it.
  */
 const limiterConfig = defineConfig({
   default: 'memory',

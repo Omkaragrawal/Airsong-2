@@ -1,8 +1,9 @@
 import { type HttpContext } from '@adonisjs/core/http';
 import limiter from '@adonisjs/limiter/services/main';
-import { answerSchema, createSessionSchema, networkKey, updateSessionSchema } from '@airsong/protocol';
+import { answerSchema, createSessionSchema, updateSessionSchema } from '@airsong/protocol';
 
 import { serverError } from '#errors/catalog';
+import { clientNetworkKey } from '#sessions/client_network';
 import { SessionLimitError } from '#sessions/session_registry';
 import { SignalingHub } from '#sessions/signaling_hub';
 
@@ -132,14 +133,7 @@ export default class SessionsController {
 
   /** Consumes one creation token for the client, keyed by network (an IPv6 /64 counts as one client). */
   private async throttleCreate(ctx: HttpContext): Promise<void> {
-    const ip = ctx.request.ip();
-    let key: string;
-    try {
-      key = networkKey(ip);
-    } catch {
-      // Only a non-IP address throws; fall back to the raw value so the limit still applies.
-      key = ip;
-    }
+    const key = clientNetworkKey(ctx.request.ip());
     await limiter
       .use('memory', { requests: CREATE_LIMIT_REQUESTS, duration: CREATE_LIMIT_DURATION })
       .consume(`create-session:${key}`);

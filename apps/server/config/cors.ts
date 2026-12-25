@@ -12,20 +12,24 @@ const allowedOrigins = env
   .map((origin) => origin.trim())
   .filter((origin) => origin.length > 0);
 
-/** True for the sender endpoints that browsers reach cross-origin: the sessions tree and ice-servers. */
-function isSenderPath(ctx: HttpContext): boolean {
+/**
+ * True for the endpoints a browser may reach cross-origin: the whole sessions tree — sender and receiver
+ * alike — and ice-servers.
+ */
+function isSignalingPath(ctx: HttpContext): boolean {
   const path = ctx.request.url();
   return path === '/api/sessions' || path.startsWith('/api/sessions/') || path === '/api/ice-servers';
 }
 
 /**
- * CORS runs as server middleware (before the body parser), scoped to the sender endpoints, so it answers
- * preflights and still sets Access-Control-Allow-Origin on errors raised before the route — malformed
- * JSON, a 413, a 429. Receivers are same-origin and get no CORS. Retry-After is exposed so a browser can
- * read it on a 429 cross-origin.
+ * CORS runs as server middleware (before the body parser), scoped to the sessions tree and ice-servers,
+ * so it answers preflights and still sets Access-Control-Allow-Origin on errors raised before the route —
+ * malformed JSON, a 413, a 429. The receiver endpoints sit under the same tree and are matched too; they
+ * are reached same-origin in practice, so those headers simply go unused on them rather than being
+ * withheld. Retry-After is exposed so a browser can read it on a 429 cross-origin.
  */
 const corsConfig = defineConfig({
-  enabled: isSenderPath,
+  enabled: isSignalingPath,
   origin: allowedOrigins,
   methods: ['GET', 'POST', 'PATCH', 'DELETE'],
   headers: true,

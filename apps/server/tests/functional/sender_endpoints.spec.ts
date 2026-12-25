@@ -1,8 +1,6 @@
 import { type Readable } from 'node:stream';
-import { type Assert } from '@japa/assert';
 import { test } from '@japa/runner';
 import {
-  createSessionResponseSchema,
   ErrorCodeEnum,
   NAME_MAX_LENGTH,
   PlatformEnum,
@@ -17,6 +15,18 @@ import { PendingOfferError } from '#sessions/pending_offers';
 import { type SessionViewType } from '#sessions/session_registry';
 import { SignalingHub } from '#sessions/signaling_hub';
 
+import {
+  assertErrorBody,
+  assertErrorJsonText,
+  createSessionViaHttp,
+  nextClientIp,
+  openHttpSse,
+  parseJson,
+  sendRequest,
+  TEST_TIMEOUT_MS,
+  withSafetyTimeout,
+  type HttpSseClientType,
+} from '../helpers/http.js';
 import { createManualClock, type ManualClockType } from '../helpers/manual_timers.js';
 import { startTestApp, type TestAppType } from '../helpers/test_app.js';
 
@@ -24,249 +34,9 @@ const GRACE_MS = 30_000;
 const OFFER_TIMEOUT_MS = 120_000;
 const PING_MS = 15_000;
 const SWEEP_MS = 10_000;
-const SAFETY_TIMEOUT_MS = 5_000;
 const ALLOWED_ORIGIN = 'https://sender.test';
 const DISALLOWED_ORIGIN = 'https://evil.test';
 const VALID_SDP = 'v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\ns=Airsong\r\nt=0 0\r\n';
-
-type SseFrameType = {
-  event: string;
-  data: string;
-};
-
-type HttpSseClientType = {
-  response: Response;
-  nextFrame: () => Promise<SseFrameType>;
-  readUntilEnd: () => Promise<void>;
-  close: () => Promise<void>;
-};
-
-type OpenHttpSseOptionsType = {
-  url: string;
-  headers: Record<string, string>;
-  openClients: Set<HttpSseClientType>;
-};
-
-type CreateSessionHttpOptionsType = {
-  baseUrl: string;
-  ip: string;
-  body?: Record<string, unknown>;
-  origin?: string;
-};
-
-let clientIpSequence = 0;
-
-function nextClientIp(): string {
-  clientIpSequence += 1;
-  const thirdOctet = Math.floor(clientIpSequence / 250);
-  const fourthOctet = (clientIpSequence % 250) + 1;
-  return `198.51.${thirdOctet}.${fourthOctet}`;
-}
-
-function withSafetyTimeout<ResultType>(label: string, promise: Promise<ResultType>): Promise<ResultType> {
-  const signal = AbortSignal.timeout(SAFETY_TIMEOUT_MS);
-  return new Promise<ResultType>((resolve, reject): void => {
-    if (signal.aborted) {
-      reject(new Error(`${label} timed out after ${SAFETY_TIMEOUT_MS} ms`));
-      return;
-    }
-    const onAbort = (): void => {
-      reject(new Error(`${label} timed out after ${SAFETY_TIMEOUT_MS} ms`));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (value): void => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown): void => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error instanceof Error ? error : new Error(String(error), { cause: error }));
-      },
-    );
-  });
-}
-
-function parseJson(text: string): unknown {
-  return JSON.parse(text) as unknown;
-}
-
-function parseSseFrame(rawFrame: string): SseFrameType {
-  const lines = rawFrame.split('\n');
-  let eventName = '';
-  const dataLines: string[] = [];
-  for (const line of lines) {
-    if (line.startsWith('event:')) {
-      eventName = line.slice('event:'.length).trim();
-    } else if (line.startsWith('data:')) {
-      dataLines.push(line.slice('data:'.length).trimStart());
-    }
-  }
-  return { event: eventName, data: dataLines.join('\n') };
-}
-
-async function openHttpSse(options: OpenHttpSseOptionsType): Promise<HttpSseClientType> {
-  const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SAFETY_TIMEOUT_MS)]);
-  const response = await fetch(options.url, { headers: options.headers, signal });
-  if (response.status !== 200 || response.body === null) {
-    await response.body?.cancel();
-    throw new Error(`Expected 200 SSE stream from ${options.url}, received ${response.status}`);
-  }
-
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = '';
-  const frames: SseFrameType[] = [];
-  let closed = false;
-
-  const parseBufferedFrames = (): void => {
-    for (;;) {
-      const separatorIndex = buffer.indexOf('\n\n');
-      if (separatorIndex === -1) {
-        break;
-      }
-      const rawFrame = buffer.slice(0, separatorIndex);
-      buffer = buffer.slice(separatorIndex + 2);
-      if (rawFrame.length > 0) {
-        frames.push(parseSseFrame(rawFrame));
-      }
-    }
-  };
-
-  const nextFrame = async (): Promise<SseFrameType> => {
-    while (frames.length === 0) {
-      const chunk = await withSafetyTimeout('Reading SSE stream chunk', reader.read());
-      if (chunk.done) {
-        parseBufferedFrames();
-        const remaining = frames.shift();
-        if (remaining !== undefined) {
-          return remaining;
-        }
-        throw new Error('SSE stream ended before receiving expected frame');
-      }
-      buffer += chunk.value;
-      parseBufferedFrames();
-    }
-    const frame = frames.shift();
-    if (frame === undefined) {
-      throw new Error('Expected parsed SSE frame');
-    }
-    return frame;
-  };
-
-  const readUntilEnd = async (): Promise<void> => {
-    for (;;) {
-      const chunk = await withSafetyTimeout('Waiting for SSE stream end', reader.read());
-      if (chunk.done) {
-        return;
-      }
-    }
-  };
-
-  const close = async (): Promise<void> => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    controller.abort();
-    try {
-      await reader.cancel();
-    } catch {
-      // Aborted streams reject cancel; nothing else to clean up.
-    }
-  };
-
-  const client: HttpSseClientType = { response, nextFrame, readUntilEnd, close };
-  options.openClients.add(client);
-  return client;
-}
-
-async function sendRequest(
-  url: string,
-  init: {
-    method: string;
-    ip: string;
-    headers?: Record<string, string>;
-    body?: string;
-  },
-): Promise<Response> {
-  return await fetch(url, {
-    method: init.method,
-    headers: {
-      'x-forwarded-for': init.ip,
-      ...init.headers,
-    },
-    body: init.body,
-    signal: AbortSignal.timeout(SAFETY_TIMEOUT_MS),
-  });
-}
-
-async function createSessionViaHttp(
-  options: CreateSessionHttpOptionsType,
-): Promise<{ response: Response; created: CreateSessionResponseType }> {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (options.origin !== undefined) {
-    headers.origin = options.origin;
-  }
-  const response = await sendRequest(`${options.baseUrl}/api/sessions`, {
-    method: 'POST',
-    ip: options.ip,
-    headers,
-    body: JSON.stringify(
-      options.body ?? {
-        name: 'Living Room',
-        platform: PlatformEnum.MACOS,
-        discoverable: true,
-      },
-    ),
-  });
-  const json = await response.json();
-  const created = createSessionResponseSchema.parse(json);
-  return { response, created };
-}
-
-function assertErrorJsonText(
-  assert: Assert,
-  response: { status: number; text: string },
-  expected: { status: number; code: ErrorCodeEnum },
-): void {
-  assert.equal(response.status, expected.status);
-  const body = parseJson(response.text);
-  assert.isObject(body);
-  assert.isNotNull(body);
-  const record = body as Record<string, unknown>;
-  assert.sameMembers(Object.keys(record), ['code', 'message']);
-  assert.equal(record.code, expected.code);
-  assert.isString(record.message);
-  if (typeof record.message !== 'string') {
-    assert.fail('Expected error message to be a string');
-  }
-  assert.isAbove(record.message.trim().length, 0);
-}
-
-async function assertErrorBody(
-  assert: Assert,
-  response: Response,
-  expected: { status: number; code: ErrorCodeEnum; forbiddenTokens?: readonly string[] },
-): Promise<void> {
-  assert.equal(response.status, expected.status);
-  const body = await response.json();
-  assert.isObject(body);
-  assert.isNotNull(body);
-  const record = body as Record<string, unknown>;
-  assert.sameMembers(Object.keys(record), ['code', 'message']);
-  assert.equal(record.code, expected.code);
-  assert.isString(record.message);
-  if (typeof record.message !== 'string') {
-    assert.fail('Expected error message to be a string');
-  }
-  assert.isAbove(record.message.trim().length, 0);
-
-  const serialized = JSON.stringify(record);
-  for (const token of expected.forbiddenTokens ?? []) {
-    assert.isFalse(serialized.includes(token), 'Error body must never contain a sender token');
-  }
-}
 
 function requireSessionView(view: SessionViewType | null, label: string): SessionViewType {
   if (view === null) {
@@ -298,6 +68,8 @@ function splitHeaderValues(rawHeader: string | null): string[] {
 }
 
 test.group('Sender endpoints', (group): void => {
+  group.each.timeout(TEST_TIMEOUT_MS);
+
   let testApp: TestAppType;
   let clock: ManualClockType;
   let hub: SignalingHub;
@@ -306,10 +78,6 @@ test.group('Sender endpoints', (group): void => {
 
   group.setup(async (): Promise<void> => {
     testApp = await startTestApp();
-  });
-
-  group.teardown(async (): Promise<void> => {
-    await testApp.shutdown();
   });
 
   group.each.setup((): void => {

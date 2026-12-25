@@ -77,6 +77,42 @@ export const ServerErrorConst: Record<string, ServerErrorEntryType> = {
     clientCode: ErrorCodeEnum.RATE_LIMITED,
     message: 'Too many live sessions on this network',
   },
+  // Receiver code lookup (shared by the summary and WHEP endpoints): no live session for the code.
+  'C0010-S00000-R00000-M0000': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.SESSION_NOT_FOUND,
+    message: 'Session not found',
+  },
+  // WHEP: the offer body is not a valid SDP, or the sender reported INVALID_SDP about it.
+  'C0011-S00000-R00000-M0000': {
+    httpStatus: 400,
+    clientCode: ErrorCodeEnum.INVALID_SDP,
+    message: 'Invalid SDP',
+  },
+  // WHEP: no open sender stream, the session was removed while waiting, or the sender reported it gone.
+  'C0012-S00000-R00000-M0000': {
+    httpStatus: 404,
+    clientCode: ErrorCodeEnum.SESSION_NOT_FOUND,
+    message: 'Session not found',
+  },
+  // WHEP: the sender answered that it is full.
+  'C0013-S00000-R00000-M0000': {
+    httpStatus: 409,
+    clientCode: ErrorCodeEnum.SESSION_FULL,
+    message: 'Session is full',
+  },
+  // WHEP: the sender did not answer within the offer timeout.
+  'C0014-S00000-R00000-M0000': {
+    httpStatus: 504,
+    clientCode: ErrorCodeEnum.SENDER_TIMEOUT,
+    message: 'The sender did not answer in time',
+  },
+  // WHEP: the sender reported a code that says nothing about this receiver's request.
+  'C0015-S00000-R00000-M0000': {
+    httpStatus: 500,
+    clientCode: ErrorCodeEnum.INTERNAL_ERROR,
+    message: 'Internal server error',
+  },
 };
 
 const SERVER_ERROR_ID = /^C\d{4}-S\d{5}-R\d{5}-M\d{4}$/;
