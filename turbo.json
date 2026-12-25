@@ -5,6 +5,10 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**", "build/**"]
     },
+    "@airsong/server#build": {
+      "dependsOn": ["^build", "@airsong/receiver#build", "@airsong/sender-web#build"],
+      "outputs": ["build/**", "public/**"]
+    },
     "test": {
       "dependsOn": ["^build"]
     },

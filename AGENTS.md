@@ -103,26 +103,31 @@ Question: May I perform this exact action?
 
 **Airsong** streams whatever audio is playing on a phone or computer to other devices, such as a TV, a PC or another phone, over WebRTC with low delay. A sender app captures system audio and starts a session with a code and QR code. Receivers open a web page, join the session and play the audio. It's a TypeScript monorepo.
 
-The repo is **not built yet**. [plan.md](plan.md) is the source of truth for the architecture, task order and decisions. If this file and plan.md disagree, follow plan.md and point out the mismatch.
+The repo is **partly built**: the server foundation, the receiver, the browser sender and the shared packages exist. The signaling API and the desktop and mobile senders don't exist yet. [plan.md](plan.md) is the source of truth for the architecture, task order and decisions. If this file and plan.md disagree, follow plan.md and point out the mismatch.
 
 ## Commands
 
 Root scripts that exist today (from `package.json`):
 
 ```bash
-npm run typecheck          # tsc --noEmit with the root tsconfig.json
-npm run lint               # eslint --max-warnings=0 . --ext=.ts
-npm run lint:fix           # lint with --fix
+npm run build              # turbo run build across the workspaces
+npm run dev                # turbo run dev across the workspaces (persistent, uncached)
+npm test                   # turbo run test across the workspaces that define a test
+npm run typecheck          # turbo run typecheck across the workspaces
+npm run lint               # turbo run lint across the workspaces
+npm run lint-build         # npm run lint, then npm run build
+npm run typecheck:root     # tsc --noEmit (root tsconfig.json), then the scripts/ tsconfig
+npm run lint:root          # eslint --max-warnings=0 . --ext=.ts (whole repo, one pass)
+npm run lint:fix           # lint:root with --fix
+npm run check:no-js        # node scripts/check_no_js.ts: fail on a stray .js outside the allow-list
 npm run format             # prettier --write .
 npm run commit             # commitizen prompt (git-cz) to write a Conventional Commit message
 npm run release:mock       # standard-version --dry-run: preview the version bump and changelog
 npm run release            # standard-version: bumps the version, writes CHANGELOG, then COMMITS AND TAGS
 ```
 
-- `npm test` is still npm's placeholder and always fails. There are no tests yet.
-- `npm run lint-build` calls `npm run build`, which doesn't exist yet, so it fails.
+- `npm test`, `npm run typecheck`, `npm run lint`, `npm run build` and `npm run dev` go through Turborepo. Each one runs in every workspace that defines that script, after the packages it depends on are built.
 - `npm run release` creates a commit and a tag, so the protocol above forbids it unless the user explicitly allows it.
-- Planned for Task 1 in plan.md, not available yet: `dev`, `build`, `test`, `typecheck` and `lint` running across every workspace through Turborepo, for example `npx turbo run typecheck lint test`.
 
 ### Migrations & seeds (Knex, Postgres)
 
@@ -223,6 +228,15 @@ There's no wrapper around responses; each endpoint returns its payload directly.
 - **Lint and format:** ESLint (typescript-eslint, `--max-warnings=0`) plus Prettier.
 - **TypeScript only:** all source, tests, scripts and tool configs are `.ts` or `.tsx`. The only exceptions are Kotlin (Android modules), Swift (iOS module and broadcast extension), files Expo generates, a JS config only where a tool can't load TypeScript, and six existing JS config files kept as they are: `.husky/install.mjs`, `.prettierrc.mjs`, `commitlint.config.js`, `ecosystem.config.js`, `lint-staged.config.js`, and `apps/server/ace.js`. `npm run check:no-js` enforces this.
 - **Every workspace extends the root configuration** (tsconfig, ESLint, Vitest). A workspace never weakens a root setting without a comment next to it explaining why.
+
+## Known security advisories
+
+Accepted, with the reasoning kept here so it is not rediscovered. Re-check with `npm audit` (all dependencies) and `npm audit --omit=dev` (production only).
+
+- **picomatch ReDoS — GHSA-fc5q-39xc-vjpf** — WITHDRAWN upstream on 2026-11-18 and no longer reported by `npm audit`. No override is needed and the earlier pin plan is dropped; kept here only so it is not rediscovered as an open item.
+- **minimatch globparts DoS / escape — GHSA-g3hv-75wg-m249, GHSA-c859-jr93-m5j4** (both moderate). An `overrides` entry scoped to `eslint-plugin-import-x` pins `minimatch` to `^11.0.21` (npm resolves 11.0.22), and npm dedupes that single copy across the ESLint toolchain (`eslint`, `@eslint/config-array`, `typescript-estree`) and `@adonisjs/assembler`'s `ts-morph`. Only `eslint`, `@eslint/config-array` and `typescript-estree` run above their declared `^10` range, by the user's choice; `@ts-morph/common` declares `^11.0.1`, so 11.0.22 is within its range. That deduped copy reaches the production tree, not dev-only (`npm audit --omit=dev` listed it before the bump). The bump to 11.0.22 also fixed **GHSA-3924-r96c-gp9w** (which affected minimatch 11.0.6–11.0.9), and the production audit is now clean (0). The only vulnerable `minimatch` left is `workbox-build` → `glob@11` → `minimatch` 10.2.6 — `npm audit --json` lists just g3hv and c859 for it (3924 does not reach 10.2.6) — which is dev-only and accepted.
+- **glob AbortSignal cancellation bypass — GHSA-3g3m-2fjr-6pw4** (moderate). Dev-only, through `vite-plugin-pwa` → `workbox-build` → `glob@11.1.0`. The patched `glob` 14.0.2 is outside `workbox-build`'s declared `^11.0.1` range, so it cannot be taken without forcing a major bump. Accepted. **Action:** recheck when `workbox-build` updates.
+- **@adonisjs/eslint-config@3.1.0 — GuardRails High finding, accepted.** Reported by GuardRails on [PR #2](https://github.com/Omkaragrawal/Airsong-2/pull/2) as `High, @adonisjs/eslint-config@3.1.0, upgrade to > 3.1.0`. No GitHub or OSV advisory exists for the package and no version newer than 3.1.0 is published, so there is nothing to upgrade to; the finding's reasoning is visible only on the GuardRails dashboard. Accepted by the user.
 
 ## Naming — declaration suffixes
 

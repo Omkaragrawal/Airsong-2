@@ -28,4 +28,17 @@ export default await Env.create(new URL('../', import.meta.url), {
    * Covers the Electron `app://airsong` origin and dev origins. Defaults to none.
    */
   ALLOWED_ORIGINS: (_name, value): string => (value ?? '').trim(),
+
+  /**
+   * STUN/TURN settings for `GET /api/ice-servers`, declared only as optional strings here: these settings
+   * constrain one another (credentials require TURN URLs; a shared secret rules out fixed credentials), so
+   * `config/ice.ts` validates them together through `parseIceConfig` at boot. An unset variable (Docker
+   * passes it as an empty string) becomes `undefined`.
+   */
+  STUN_URLS: Env.schema.string.optional(),
+  TURN_URLS: Env.schema.string.optional(),
+  TURN_USERNAME: Env.schema.string.optional(),
+  TURN_CREDENTIAL: Env.schema.string.optional(),
+  TURN_SECRET: Env.schema.string.optional(),
+  TURN_TTL: Env.schema.string.optional(),
 });

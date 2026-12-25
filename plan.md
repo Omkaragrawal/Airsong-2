@@ -72,6 +72,7 @@ packages/
 | web | `POST /api/sessions` | sender | `{name, platform, discoverable}` → `{sessionId, code, senderToken, expiresAt}` |
 | web | `GET /api/sessions/:id/events` | sender (Bearer) | SSE: `OFFER {viewerId, sdp, viewerName}`, `VIEWER_LEFT {viewerId}`, `PING` |
 | web | `POST /api/sessions/:id/answers/:viewerId` | sender (Bearer) | `{sdp}` or `{error}` → 204 |
+| web | `PATCH /api/sessions/:id` | sender (Bearer) | `{discoverable}` → 204 |
 | web | `DELETE /api/sessions/:id` | sender (Bearer) | → 204 |
 | web | `GET /api/sessions/nearby` | receiver | → `[{code, name, platform}]` for the same public IPv4, or the same IPv6 /64, where discoverable |
 | web | `GET /api/sessions/:code` | receiver | → `{name, platform}`, or 404 |
@@ -144,7 +145,7 @@ Shared settings live once at the repo root. A workspace's own config file only a
 
 Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted in the working tree for the user, who reviews and commits it. Never push or open PRs. Milestone demos are listed where they apply.
 
-**Checks during development:** no tests are written until Phase 7. Every task must show typecheck with 0 errors, lint with 0 warnings, a successful build and, where something runs, a local run. Dev servers and apps may be started on this machine, with three rules: no external or third-party services, stop every process you start before reporting, and leave no background servers running. For every check, report the exact command, its exit code and the key output lines. Steps that need an outside service are run by the user, not the agent: EAS cloud builds (Tasks 18–19, and Task 15 when it isn't built locally) and playback from third-party apps such as YouTube or Spotify (Task 16's Verify and the milestone demos). The agent prepares the step, and the user reports the result.
+**Checks during development:** tests come first for all new work: Antigravity writes the suite before the implementation, and the implementor makes it pass without editing, weakening or skipping tests. Suites for work finished before this rule are back-filled in Phase 7. Every task must show typecheck with 0 errors, lint with 0 warnings, a successful build and, where something runs, a local run. Dev servers and apps may be started on this machine, with three rules: no external or third-party services, stop every process you start before reporting, and leave no background servers running. For every check, report the exact command, its exit code and the key output lines. Steps that need an outside service are run by the user, not the agent: EAS cloud builds (Tasks 18–19, and Task 15 when it isn't built locally) and playback from third-party apps such as YouTube or Spotify (Task 16's Verify and the milestone demos). The agent prepares the step, and the user reports the result.
 
 **Before Task 1:** the repo already has config files, and the user has decided what happens to each:
 - **Kept:** the six JavaScript files (`.husky/install.mjs`, `.prettierrc.mjs`, `commitlint.config.js`, `ecosystem.config.js`, `lint-staged.config.js`, and, from Task 4, `apps/server/ace.js`) and `tsconfig.json`. Change them only where Task 1 says so. `.prettierrc.config.ts` also stays, unused.
@@ -257,52 +258,57 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
   - "Start sharing" → shows the code and a QR code for `${origin}/r/${code}`
   - viewer list with status, a "Visible to nearby devices" toggle, "Stop"
   - Firefox and Safari get an "unsupported" note
+- [ ] While sharing, the "Visible to nearby devices" toggle sends `PATCH /api/sessions/:id {discoverable}`; on success it keeps the new value, on failure it reverts to the last value the server confirmed and shows an inline error. Before sharing it only sets the `discoverable` value sent with `POST /api/sessions`.
 - [ ] The mode switch exists but shows only **Web** when the host can't run a local server. The Electron host turns on **Local** in Task 13.
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
-- [ ] **Phase 2 check:** the root `build` copies the receiver and sender-web `dist` folders into `apps/server/public`, and the server serves the receiver at `/` and sender-web at `/send/`.
+- [x] **Phase 2 check:** the root `build` copies the receiver and sender-web `dist` folders into `apps/server/public`, and the server serves the receiver at `/` and sender-web at `/send/`.
 
 ### Phase 3 — Server signaling (sessions, SSE, WHEP relay, ICE servers)
 
 **Task 5: SessionRegistry and PendingOffers**
-- [ ] `app/sessions/session_registry.ts`:
-  - `create({ name, platform, discoverable, ip })` → `{ sessionId, code, senderToken }`
-  - `byCode`, `byId`, `nearby(ip)` (by `networkKey`)
-  - `attachSender(id)` / `detachSender(id)` with a 30 s grace period, `sweep(now)`
+- [x] `app/sessions/session_registry.ts`:
+  - `create({ name, platform, discoverable, ip })` → `{ sessionId, code, senderToken, expiresAt }`
+  - `byId`, `byCode`, `nearby(ip)` (by `networkKey`), `isSenderToken(id, token)`
+  - `setDiscoverable(id, discoverable)` and `remove(id)`
+  - `attachSender(id)` → a connection id / `detachSender(id, connectionId)` with a 30 s grace period, `sweep()` (removes expired sessions, returns their ids)
   - the clock is passed in
-- [ ] `app/sessions/pending_offers.ts`: `create(sessionId)` → `{ viewerId, promise }`, then `resolve(viewerId, sdp)`, `reject(viewerId, err)`, and a timeout (15 s, passed in).
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+- [x] `app/sessions/pending_offers.ts`: `create(sessionId)` → `{ viewerId, promise }`, then `resolve(sessionId, viewerId, sdp)`, `reject(sessionId, viewerId, code)`, `rejectSession(sessionId, code)`, and a timeout (15 s, passed in).
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 6: Sender endpoints and SSE**
-- [ ] `app/controllers/sessions_controller.ts`: `store` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
-- [ ] `app/sessions/sse.ts`: a `PassThrough` stream sent with `response.stream(...)`.
-  - Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
+- [x] `app/controllers/sessions_controller.ts`: `store`, `update` and `destroy`. `app/middleware/sender_auth_middleware.ts`: Bearer `senderToken`.
+- [x] The `SessionRegistry` clock is `performance.timeOrigin + performance.now()`, not `Date.now()`, because the system clock can be set back while the server runs.
+- [x] SSE stream: a Node `Readable` built and driven by `app/sessions/signaling_hub.ts` (`openStream`), returned to the controller's `events` handler and sent with `response.stream(...)`. There is no `app/sessions/sse.ts`; the hub owns the stream so it can push frames, cap unread backpressure, and destroy it on shutdown.
+  - Headers: `text/event-stream`, `Cache-Control: no-cache`, `X-Accel-Buffering: no` (set in `sessions_controller.ts` `events`).
   - `PING` every 15 s, and `detachSender` on close.
-  - Make sure no compression middleware buffers this route.
-- [ ] `POST /api/sessions/:id/answers/:viewerId` resolves the pending offer.
-- [ ] Rate limits: 10 session creations per IP per minute.
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+  - No compression middleware is registered, so nothing buffers this route.
+- [x] `POST /api/sessions/:id/answers/:viewerId` resolves the pending offer.
+- [x] `PATCH /api/sessions/:id` (Bearer) updates `discoverable` on the live session, validated by `updateSessionSchema` from `@airsong/protocol` → 204. Antigravity writes its functional test first (test-first), like the other sender endpoints — not implemented in PR #5.
+- [x] Rate limits: 10 session creations per IP per minute.
+- [x] At most 50 live sessions per network (`MAX_SESSIONS_PER_NETWORK` in `apps/server/config/limits.ts`); the next creation gets 429 `RATE_LIMITED`.
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 7: Receiver WHEP endpoints and discovery**
-- [ ] `app/controllers/whep_controller.ts`: `POST /api/sessions/:code/whep`:
+- [x] `app/controllers/whep_controller.ts`: `POST /api/sessions/:code/whep`:
   1. validate the SDP
   2. create a pending offer
   3. push the `OFFER` SSE event to the sender
   4. wait for the answer → `201` with `Content-Type: application/sdp` and a `Location` header
   5. `504` on timeout, `404` if the session is unknown or the sender is gone
-- [ ] `DELETE …/whep/:viewerId` sends a `VIEWER_LEFT` event.
-- [ ] `GET /api/sessions/nearby` and `GET /api/sessions/:code`.
-- [ ] Rate limit: 20 failed code lookups per IP per minute.
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+- [x] `DELETE …/whep/:viewerId` sends a `VIEWER_LEFT` event.
+- [x] `GET /api/sessions/nearby` and `GET /api/sessions/:code`.
+- [x] Rate limit: 20 failed code lookups per network per minute (`MAX_FAILED_LOOKUPS` in `apps/server/config/limits.ts`), counted across `GET /api/sessions/:code` and the WHEP offer; after that, lookups on either get 429 `RATE_LIMITED`.
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 8: ICE servers endpoint**
-- [ ] Env vars:
+- [x] Env vars:
   - `STUN_URLS`, defaulting to `stun:stun.l.google.com:19302`
   - `TURN_URLS`
   - `TURN_USERNAME` + `TURN_CREDENTIAL` for static credentials, or `TURN_SECRET` for coturn's `use-auth-secret`, which generates `username = <expiry>:<rand>` and `credential = base64(HMAC-SHA1(secret, username))`
-  - `TURN_TTL`
-- [ ] `GET /api/ice-servers` sends `no-store`.
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+  - `TURN_TTL`, defaulting to 86400 seconds
+- [x] `GET /api/ice-servers` sends `no-store`.
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 - [ ] **Milestone 1 demo:** Chrome on Windows sends system audio → a TV or phone browser plays it through the public server. Before deployment, the "public server" is the dev server on the LAN, or a tunnel.
 
 ### Phase 4 — Desktop native sender (Electron)
@@ -401,7 +407,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 
 ### Phase 7 — Testing
 
-All automated tests are written here, after development is complete. The items are grouped by the task they came from. Follow "Testing and data conventions" in AGENTS.md.
+This phase back-fills the suites for work finished before the test-first rule. A test group below that was already written with its task is checked off, not written again. The items are grouped by the task they came from. Follow "Testing and data conventions" in AGENTS.md.
 
 **Tests for Task 2: `packages/protocol` (Vitest)**
 - [ ] Schema accept and reject cases, code alphabet and normalization, and `networkKey` for v4, v6 and mapped addresses.
@@ -411,19 +417,19 @@ All automated tests are written here, after development is complete. The items a
 - [ ] Answer flow with a fake PC, viewer limit → `SESSION_FULL`, the transport handles an `OFFER` event by POSTing an answer, and a wrong local key → 401.
 
 **Tests for Task 5: SessionRegistry and PendingOffers (Japa unit)**
-- [ ] unique codes
-- [ ] nearby matches the same `networkKey` and leaves out non-discoverable sessions
-- [ ] the grace period expires, and resuming within it keeps the session
-- [ ] pending offers time out and resolve exactly once
+- [x] unique codes
+- [x] nearby matches the same `networkKey` and leaves out non-discoverable sessions
+- [x] the grace period expires, and resuming within it keeps the session
+- [x] pending offers time out and resolve exactly once
 
 **Tests for Task 6: Sender endpoints and SSE (Japa functional)**
-- [ ] Create → open SSE (read the raw stream in the test) → receive `PING`. A wrong token gets 401.
+- [x] Create → open SSE (read the raw stream in the test) → receive `PING`. A wrong token gets 401. (Covered by `tests/functional/sender_endpoints.spec.ts`, `tests/functional/server_process.spec.ts`, and `tests/unit/signaling_hub.spec.ts`, which also cover supersede/removeSession/close teardown, the 1 MiB unread-backpressure drop, the log-leak guard, and graceful SIGTERM shutdown.)
 
 **Tests for Task 7: Receiver WHEP endpoints and discovery (Japa functional)**
-- [ ] **Full relay test:** a fake sender opens the SSE stream, the test POSTs an offer as the receiver, the fake sender POSTs an answer, and the receiver gets 201 with that SDP. Also test: timeout → 504, and two clients from the same IP see each other in `nearby` while one from another IP doesn't.
+- [x] **Full relay test:** a fake sender opens the SSE stream, the test POSTs an offer as the receiver, the fake sender POSTs an answer, and the receiver gets 201 with that SDP. Also test: timeout → 504, and two clients from the same IP see each other in `nearby` while one from another IP doesn't. (Covered by `tests/functional/receiver_endpoints.spec.ts` and `tests/functional/server_process.spec.ts`, which also cover `nearby`/summary and their 404s, the per-network failed-lookup limit counted across summary and WHEP (including a single pipelined burst), a receiver disconnecting mid-offer, and answering a waiting keep-alive receiver with 404 on SIGTERM.)
 
 **Tests for Task 8: ICE servers endpoint (Japa)**
-- [ ] Default is STUN only, the HMAC verifies, and static credentials pass through.
+- [x] Default is STUN only, the HMAC verifies, and static credentials pass through. (Covered by `tests/unit/ice_servers.spec.ts` and `tests/functional/ice_servers.spec.ts`, plus `tests/functional/server_process.spec.ts`, which verify the default STUN-only body with `ttl` 86400, the per-request `<expiry>:<random>` HMAC-SHA1 credential against `createHmac`, fixed-credential pass-through, and a slashed `TURN_URLS` failing startup — all with `TURN_SECRET`/`TURN_CREDENTIAL` kept out of the response and logs.)
 
 **Tests for Task 9: `apps/receiver` (Vitest)**
 - [ ] Endpoint resolution per mode and code parsing from the URL.
@@ -465,7 +471,7 @@ All automated tests are written here, after development is complete. The items a
   - `app`
   - `caddy` for automatic HTTPS
   - an optional `coturn` profile with `use-auth-secret`, a fixed relay port range, and `denied-peer-ip` for private ranges so the relay can't reach internal networks
-- [ ] Add `.env.example`.
+- [ ] Add `.env.example`. In a `.env` value a literal `$` must be written `\$`, because AdonisJS substitutes `$NAME` references (so a `TURN_SECRET` or `APP_KEY` containing `$` needs escaping).
 - [ ] `.github/workflows/ci.yml`:
   - Node 26.13, `npm ci`
   - commitlint on every commit in the PR: `npx commitlint --from origin/main --to HEAD --verbose`
