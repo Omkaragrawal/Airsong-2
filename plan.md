@@ -302,13 +302,13 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 - [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 8: ICE servers endpoint**
-- [ ] Env vars:
+- [x] Env vars:
   - `STUN_URLS`, defaulting to `stun:stun.l.google.com:19302`
   - `TURN_URLS`
   - `TURN_USERNAME` + `TURN_CREDENTIAL` for static credentials, or `TURN_SECRET` for coturn's `use-auth-secret`, which generates `username = <expiry>:<rand>` and `credential = base64(HMAC-SHA1(secret, username))`
-  - `TURN_TTL`
-- [ ] `GET /api/ice-servers` sends `no-store`.
-- [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
+  - `TURN_TTL`, defaulting to 86400 seconds
+- [x] `GET /api/ice-servers` sends `no-store`.
+- [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 - [ ] **Milestone 1 demo:** Chrome on Windows sends system audio → a TV or phone browser plays it through the public server. Before deployment, the "public server" is the dev server on the LAN, or a tunnel.
 
 ### Phase 4 — Desktop native sender (Electron)
@@ -429,7 +429,7 @@ This phase back-fills the suites for work finished before the test-first rule. A
 - [x] **Full relay test:** a fake sender opens the SSE stream, the test POSTs an offer as the receiver, the fake sender POSTs an answer, and the receiver gets 201 with that SDP. Also test: timeout → 504, and two clients from the same IP see each other in `nearby` while one from another IP doesn't. (Covered by `tests/functional/receiver_endpoints.spec.ts` and `tests/functional/server_process.spec.ts`, which also cover `nearby`/summary and their 404s, the per-network failed-lookup limit counted across summary and WHEP (including a single pipelined burst), a receiver disconnecting mid-offer, and answering a waiting keep-alive receiver with 404 on SIGTERM.)
 
 **Tests for Task 8: ICE servers endpoint (Japa)**
-- [ ] Default is STUN only, the HMAC verifies, and static credentials pass through.
+- [x] Default is STUN only, the HMAC verifies, and static credentials pass through. (Covered by `tests/unit/ice_servers.spec.ts` and `tests/functional/ice_servers.spec.ts`, plus `tests/functional/server_process.spec.ts`, which verify the default STUN-only body with `ttl` 86400, the per-request `<expiry>:<random>` HMAC-SHA1 credential against `createHmac`, fixed-credential pass-through, and a slashed `TURN_URLS` failing startup — all with `TURN_SECRET`/`TURN_CREDENTIAL` kept out of the response and logs.)
 
 **Tests for Task 9: `apps/receiver` (Vitest)**
 - [ ] Endpoint resolution per mode and code parsing from the URL.
@@ -471,7 +471,7 @@ This phase back-fills the suites for work finished before the test-first rule. A
   - `app`
   - `caddy` for automatic HTTPS
   - an optional `coturn` profile with `use-auth-secret`, a fixed relay port range, and `denied-peer-ip` for private ranges so the relay can't reach internal networks
-- [ ] Add `.env.example`.
+- [ ] Add `.env.example`. In a `.env` value a literal `$` must be written `\$`, because AdonisJS substitutes `$NAME` references (so a `TURN_SECRET` or `APP_KEY` containing `$` needs escaping).
 - [ ] `.github/workflows/ci.yml`:
   - Node 26.13, `npm ci`
   - commitlint on every commit in the PR: `npx commitlint --from origin/main --to HEAD --verbose`

@@ -13,6 +13,8 @@ const DiscoveryController = (): Promise<typeof import('#controllers/discovery_co
   import('#controllers/discovery_controller');
 const WhepController = (): Promise<typeof import('#controllers/whep_controller')> =>
   import('#controllers/whep_controller');
+const IceServersController = (): Promise<typeof import('#controllers/ice_servers_controller')> =>
+  import('#controllers/ice_servers_controller');
 
 /** This server's version, reported by `GET /api/info`. */
 const SERVER_VERSION = '0.0.0';
@@ -50,6 +52,9 @@ router.get('/api/sessions/nearby', [DiscoveryController, 'nearby']);
 router.get('/api/sessions/:code', [DiscoveryController, 'summary']);
 router.post('/api/sessions/:code/whep', [WhepController, 'offer']);
 router.delete('/api/sessions/:code/whep/:viewerId', [WhepController, 'leave']);
+
+/** STUN/TURN servers for the browser's RTCPeerConnection. No token; registered before the catch-all. */
+router.get('/api/ice-servers', [IceServersController, 'index']);
 
 /** Everything else is the built front-end from public/, with a single-page fallback. */
 router.get('*', servePublic);

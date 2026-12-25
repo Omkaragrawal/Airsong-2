@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { Agent as HttpAgent, request as httpRequest } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { type Readable } from 'node:stream';
@@ -7,15 +8,18 @@ import { test } from '@japa/runner';
 import {
   createSessionResponseSchema,
   ErrorCodeEnum,
+  iceServersResponseSchema,
   PlatformEnum,
   SseEventEnum,
   type CreateSessionResponseType,
+  type IceServersResponseType,
 } from '@airsong/protocol';
 
 import { TEST_TIMEOUT_MS } from '../helpers/http.js';
 
 const TEST_APP_KEY = 'test-only-app-key-do-not-use-in-production-0000';
 const SERVER_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const TESTS_DIR = fileURLToPath(new URL('../', import.meta.url));
 const HEALTH_TIMEOUT_MS = 10_000;
 const HEALTH_POLL_INTERVAL_MS = 50;
 const SHUTDOWN_TIMEOUT_MS = 4_000;
@@ -231,7 +235,20 @@ async function waitForHealth(baseUrl: string, hasExited: () => boolean, logs: ()
   throw new Error(`Server did not answer GET /api/health within ${HEALTH_TIMEOUT_MS} ms. Logs:\n${logs()}`);
 }
 
-async function startServerProcess(): Promise<SpawnedServerType> {
+type SpawnHandleType = {
+  spawned: SpawnedServerType;
+  hasExited: () => boolean;
+};
+
+type IceFetchResultType = {
+  status: number;
+  cacheControl: string | null;
+  beforeMs: number;
+  afterMs: number;
+  body: IceServersResponseType;
+};
+
+async function spawnServerProcess(extraEnv: Record<string, string> = {}): Promise<SpawnHandleType> {
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const env: NodeJS.ProcessEnv = {
@@ -244,6 +261,9 @@ async function startServerProcess(): Promise<SpawnedServerType> {
     APP_URL: baseUrl,
     TRUST_PROXY: 'loopback',
     ALLOWED_ORIGINS: '',
+    // Point dot-env at the .env-free tests folder, so the spawned server ignores a developer's apps/server/.env.
+    ENV_PATH: TESTS_DIR,
+    ...extraEnv,
   };
 
   const child: ChildProcessByStdio<null, Readable, Readable> = spawn(
@@ -317,14 +337,35 @@ async function startServerProcess(): Promise<SpawnedServerType> {
     killAndWait,
   };
 
+  return { spawned, hasExited: (): boolean => exited };
+}
+
+async function startServerProcess(extraEnv: Record<string, string> = {}): Promise<SpawnedServerType> {
+  const { spawned, hasExited } = await spawnServerProcess(extraEnv);
   try {
-    await waitForHealth(baseUrl, (): boolean => exited, logs);
+    await waitForHealth(spawned.baseUrl, hasExited, spawned.logs);
   } catch (error: unknown) {
-    await killAndWait();
+    await spawned.killAndWait();
     throw error;
   }
-
   return spawned;
+}
+
+async function fetchIceServers(baseUrl: string): Promise<IceFetchResultType> {
+  const beforeMs = Date.now();
+  const response = await fetch(`${baseUrl}/api/ice-servers`, {
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const afterMs = Date.now();
+  const rawBody: unknown = await response.json();
+  const body = iceServersResponseSchema.parse(rawBody);
+  return {
+    status: response.status,
+    cacheControl: response.headers.get('cache-control'),
+    beforeMs,
+    afterMs,
+    body,
+  };
 }
 
 async function createSession(baseUrl: string): Promise<CreateSessionResponseType> {
@@ -563,5 +604,144 @@ test.group('Server process', (group): void => {
         await whepPromise;
       }
     }
+  });
+
+  test('mints unique verifiable TURN HMAC credentials per request and keeps secrets out of logs', async ({
+    assert,
+  }): Promise<void> => {
+    const turnSecret = 'process-turn-secret-marker-84f2';
+    const turnTtlSeconds = 600;
+    const turnUrls = 'turn:turn.example.com:3478?transport=udp, turns:turn.example.com:5349?transport=tcp';
+    activeServer = await startServerProcess({
+      TURN_URLS: turnUrls,
+      TURN_SECRET: turnSecret,
+      TURN_TTL: String(turnTtlSeconds),
+    });
+
+    const first = await fetchIceServers(activeServer.baseUrl);
+    const second = await fetchIceServers(activeServer.baseUrl);
+    const samples = [first, second];
+    const seenUsernames: string[] = [];
+    const issuedCredentials: string[] = [];
+
+    for (const sample of samples) {
+      assert.equal(sample.status, 200);
+      assert.equal(sample.cacheControl, 'no-store');
+      assert.equal(sample.body.ttl, turnTtlSeconds);
+      assert.lengthOf(sample.body.iceServers, 2);
+
+      const [stunServer, turnServer] = sample.body.iceServers;
+      if (stunServer === undefined || turnServer === undefined) {
+        throw new Error('Expected STUN and TURN server entries in response');
+      }
+      assert.deepEqual(stunServer, { urls: ['stun:stun.l.google.com:19302'] });
+      assert.deepEqual(turnServer.urls, [
+        'turn:turn.example.com:3478?transport=udp',
+        'turns:turn.example.com:5349?transport=tcp',
+      ]);
+
+      const { username, credential } = turnServer;
+      if (username === undefined || credential === undefined) {
+        throw new Error('Expected TURN username and credential to be present');
+      }
+      const parts = username.split(':');
+      assert.lengthOf(parts, 2);
+      const [expiryText, randomPart] = parts;
+      if (expiryText === undefined || randomPart === undefined) {
+        throw new Error('Expected <expiry>:<random> username format');
+      }
+      assert.isAbove(randomPart.length, 0);
+
+      const expiry = Number.parseInt(expiryText, 10);
+      assert.isTrue(Number.isInteger(expiry));
+      assert.equal(String(expiry), expiryText);
+
+      const minExpiry = Math.floor(sample.beforeMs / 1000) + turnTtlSeconds;
+      const maxExpiry = Math.floor(sample.afterMs / 1000) + turnTtlSeconds;
+      assert.isAtLeast(expiry, minExpiry);
+      assert.isAtMost(expiry, maxExpiry);
+
+      const expectedCredential = createHmac('sha1', turnSecret).update(username).digest('base64');
+      assert.equal(credential, expectedCredential);
+      assert.isFalse(JSON.stringify(sample.body).includes(turnSecret));
+
+      seenUsernames.push(username);
+      issuedCredentials.push(credential);
+    }
+
+    const [firstUsername, secondUsername] = seenUsernames;
+    const [firstCredential, secondCredential] = issuedCredentials;
+    if (
+      firstUsername === undefined ||
+      secondUsername === undefined ||
+      firstCredential === undefined ||
+      secondCredential === undefined
+    ) {
+      throw new Error('Expected two TURN credential samples');
+    }
+    assert.notEqual(firstUsername, secondUsername);
+
+    assert.isTrue(activeServer.sendSigterm());
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+
+    const output = activeServer.logs();
+    assert.isFalse(output.includes(turnSecret), 'Server logs must not contain TURN_SECRET');
+    assert.isFalse(output.includes(firstCredential), 'Server logs must not contain issued TURN credential');
+    assert.isFalse(output.includes(secondCredential), 'Server logs must not contain issued TURN credential');
+  });
+
+  test('passes fixed TURN credentials through and keeps TURN_CREDENTIAL out of logs', async ({
+    assert,
+  }): Promise<void> => {
+    const turnUsername = 'fixed-process-user';
+    const turnCredential = 'process-turn-cred-marker-61e9';
+    activeServer = await startServerProcess({
+      STUN_URLS: 'stun:custom.example.com',
+      TURN_URLS: 'turn:turn.example.com:3478',
+      TURN_USERNAME: turnUsername,
+      TURN_CREDENTIAL: turnCredential,
+    });
+
+    const sample = await fetchIceServers(activeServer.baseUrl);
+    assert.equal(sample.status, 200);
+    assert.equal(sample.cacheControl, 'no-store');
+    assert.lengthOf(sample.body.iceServers, 2);
+
+    const [stunServer, turnServer] = sample.body.iceServers;
+    if (stunServer === undefined || turnServer === undefined) {
+      throw new Error('Expected STUN and TURN server entries in response');
+    }
+    assert.deepEqual(stunServer, { urls: ['stun:custom.example.com'] });
+    assert.equal(turnServer.username, turnUsername);
+    assert.equal(turnServer.credential, turnCredential);
+
+    assert.isTrue(activeServer.sendSigterm());
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+
+    const output = activeServer.logs();
+    assert.isFalse(output.includes(turnCredential), 'Server logs must not contain TURN_CREDENTIAL');
+  });
+
+  test('exits non-zero with TURN_URLS named and TURN_SECRET omitted when TURN_URLS has slashes', async ({
+    assert,
+  }): Promise<void> => {
+    const secretMarker = 'process-startup-secret-marker-37b1';
+    // Bypass waitForHealth so a failed startup exit can be inspected directly instead of throwing.
+    const { spawned } = await spawnServerProcess({
+      TURN_URLS: 'turn://turn.example.com',
+      TURN_SECRET: secretMarker,
+    });
+    activeServer = spawned;
+
+    const exitResult = await spawned.waitForClose(HEALTH_TIMEOUT_MS);
+    assert.isNull(exitResult.signal);
+    assert.isNumber(exitResult.code);
+    assert.notEqual(exitResult.code, 0);
+
+    const output = spawned.logs();
+    assert.isTrue(output.includes('TURN_URLS'), 'Startup failure output must name TURN_URLS');
+    assert.isFalse(output.includes(secretMarker), 'Startup failure output must not contain TURN_SECRET');
   });
 });

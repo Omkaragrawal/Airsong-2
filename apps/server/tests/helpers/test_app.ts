@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { createServer, type IncomingMessage, type Server as NodeHttpServer, type ServerResponse } from 'node:http';
 import { type Socket } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { Ignitor } from '@adonisjs/core/ignitor';
 import { type ApplicationService } from '@adonisjs/core/types';
 
@@ -18,6 +19,7 @@ export type TestAppType = {
 
 const TEST_APP_KEY = 'test-only-app-key-do-not-use-in-production-0000';
 const SOCKET_CLOSE_TIMEOUT_MS = 5_000;
+const TESTS_DIR = fileURLToPath(new URL('../', import.meta.url));
 
 let bootedTestAppPromise: Promise<TestAppType> | null = null;
 
@@ -30,6 +32,15 @@ function applyTestEnv(): void {
   process.env.APP_URL = 'http://127.0.0.1';
   process.env.TRUST_PROXY = 'loopback';
   process.env.ALLOWED_ORIGINS = 'https://sender.test';
+  // Remove ICE settings so a developer's shell environment cannot alter the default endpoint tests.
+  delete process.env.STUN_URLS;
+  delete process.env.TURN_URLS;
+  delete process.env.TURN_USERNAME;
+  delete process.env.TURN_CREDENTIAL;
+  delete process.env.TURN_SECRET;
+  delete process.env.TURN_TTL;
+  // Point dot-env at the .env-free tests folder, so a developer's apps/server/.env can't refill the ICE vars just deleted.
+  process.env.ENV_PATH = TESTS_DIR;
 }
 
 function listenOnLoopback(nodeServer: NodeHttpServer): Promise<void> {

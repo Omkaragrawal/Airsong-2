@@ -12,7 +12,8 @@
     "#exceptions/*": "./app/exceptions/*.js",
     "#errors/*": "./app/errors/*.js",
     "#static/*": "./app/static/*.js",
-    "#sessions/*": "./app/sessions/*.js"
+    "#sessions/*": "./app/sessions/*.js",
+    "#ice/*": "./app/ice/*.js"
   },
   "scripts": {
     "build": "node ace build --tsconfig=tsconfig.build.json",
