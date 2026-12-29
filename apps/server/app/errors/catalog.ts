@@ -113,6 +113,13 @@ export const ServerErrorConst: Record<string, ServerErrorEntryType> = {
     clientCode: ErrorCodeEnum.INTERNAL_ERROR,
     message: 'Internal server error',
   },
+  // WHEP: the session already has the most listeners waiting for an answer that it may hold. No Retry-After
+  // — a place frees only when a waiting offer settles, so no wait time is known (like the session limit, C0009).
+  'C0016-S00000-R00000-M0000': {
+    httpStatus: 429,
+    clientCode: ErrorCodeEnum.RATE_LIMITED,
+    message: 'Too many listeners waiting on this session',
+  },
 };
 
 const SERVER_ERROR_ID = /^C\d{4}-S\d{5}-R\d{5}-M\d{4}$/;

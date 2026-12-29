@@ -1,7 +1,13 @@
 import { test } from '@japa/runner';
 import { ErrorCodeEnum } from '@airsong/protocol';
 
-import { PendingOfferError, PendingOffers, type PendingOffersOptionsType } from '#sessions/pending_offers';
+import { DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION as DEFAULT_MAX_PER_SESSION } from '#config/limits';
+import {
+  PendingOfferError,
+  PendingOfferLimitError,
+  PendingOffers,
+  type PendingOffersOptionsType,
+} from '#sessions/pending_offers';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
@@ -52,10 +58,26 @@ async function capturePendingOfferError(promise: Promise<unknown>): Promise<Pend
   throw new Error('Expected promise to reject, but it resolved');
 }
 
+function capturePendingOfferLimitError(offers: PendingOffers, sessionId: string): PendingOfferLimitError {
+  try {
+    offers.create(sessionId);
+  } catch (error: unknown) {
+    if (error instanceof PendingOfferLimitError) {
+      return error;
+    }
+    throw new Error(`Expected PendingOfferLimitError, received ${String(error)}`, { cause: error });
+  }
+  throw new Error('Expected PendingOffers.create to throw PendingOfferLimitError');
+}
+
 test.group('PendingOffers', (): void => {
   test('assigns a unique viewerId for every created offer', async ({ assert }): Promise<void> => {
     const { setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const created = [
       { sessionId: 'session-1', ...offers.create('session-1') },
@@ -80,7 +102,11 @@ test.group('PendingOffers', (): void => {
 
   test('resolves a pending offer once with the answer SDP and updates size', async ({ assert }): Promise<void> => {
     const { setTimer } = createFakeTimers();
-    const options: PendingOffersOptionsType = { timeoutMs: DEFAULT_TIMEOUT_MS, setTimer };
+    const options: PendingOffersOptionsType = {
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    };
     const offers = new PendingOffers(options);
     assert.equal(offers.size, 0);
 
@@ -103,7 +129,11 @@ test.group('PendingOffers', (): void => {
     assert,
   }): Promise<void> => {
     const { setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const offer = offers.create('session-1');
     assert.equal(offers.size, 1);
@@ -126,7 +156,11 @@ test.group('PendingOffers', (): void => {
     assert,
   }): Promise<void> => {
     const { timers, setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const offer = offers.create('session-1');
     assert.lengthOf(timers, 1);
@@ -145,7 +179,11 @@ test.group('PendingOffers', (): void => {
     assert,
   }): Promise<void> => {
     const { timers, setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     // Timeout wins, then late resolve and reject return false.
     const timedOutOffer = offers.create('session-1');
@@ -183,7 +221,11 @@ test.group('PendingOffers', (): void => {
     assert,
   }): Promise<void> => {
     const { timers, setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const offer = offers.create('session-a');
     const timer = requireTimer(timers, 0);
@@ -203,7 +245,11 @@ test.group('PendingOffers', (): void => {
     assert,
   }): Promise<void> => {
     const { timers, setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const offerA1 = offers.create('session-a');
     const offerA2 = offers.create('session-a');
@@ -237,7 +283,11 @@ test.group('PendingOffers', (): void => {
 
   test('passes the configured timeoutMs option to setTimer', async ({ assert }): Promise<void> => {
     const { timers, setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: 2_500, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: 2_500,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const offer = offers.create('session-1');
     assert.lengthOf(timers, 1);
@@ -250,7 +300,11 @@ test.group('PendingOffers', (): void => {
 
   test('ignores a late timer callback after settlement for the same session', async ({ assert }): Promise<void> => {
     const { timers, setTimer } = createFakeTimers();
-    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, setTimer });
+    const offers = new PendingOffers({
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
+      setTimer,
+    });
 
     const offer1 = offers.create('session-1');
     const timer1 = requireTimer(timers, 0);
@@ -275,6 +329,7 @@ test.group('PendingOffers', (): void => {
     const timerError = new Error('Timer setup failed');
     const offers = new PendingOffers({
       timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxPerSession: DEFAULT_MAX_PER_SESSION,
       setTimer: (): (() => void) => {
         throw timerError;
       },
@@ -288,6 +343,147 @@ test.group('PendingOffers', (): void => {
     }
 
     assert.strictEqual(caughtError, timerError);
+    assert.equal(offers.size, 0);
+  });
+
+  test('throws PendingOfferLimitError without storing an offer, starting a timer, or leaking sessionId at maxPerSession', async ({
+    assert,
+  }): Promise<void> => {
+    const { timers, setTimer } = createFakeTimers();
+    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, maxPerSession: 2, setTimer });
+    const sessionId = 'private-session-id-42';
+
+    const offer1 = offers.create(sessionId);
+    const offer2 = offers.create(sessionId);
+    assert.equal(offers.size, 2);
+    assert.lengthOf(timers, 2);
+
+    const limitError = capturePendingOfferLimitError(offers, sessionId);
+    assert.instanceOf(limitError, Error);
+    assert.isFalse(limitError.message.includes(sessionId));
+    assert.equal(offers.size, 2);
+    assert.lengthOf(timers, 2);
+
+    const other1 = offers.create('other-session');
+    const other2 = offers.create('other-session');
+    assert.equal(offers.size, 4);
+    assert.lengthOf(timers, 4);
+    capturePendingOfferLimitError(offers, 'other-session');
+    assert.equal(offers.size, 4);
+    assert.lengthOf(timers, 4);
+
+    for (const [id, offer] of [
+      [sessionId, offer1],
+      [sessionId, offer2],
+      ['other-session', other1],
+      ['other-session', other2],
+    ] as const) {
+      assert.isTrue(offers.resolve(id, offer.viewerId, 'v=0\r\n'));
+      await offer.promise;
+    }
+    assert.equal(offers.size, 0);
+  });
+
+  test('frees a waiting offer place when an offer is resolved', async ({ assert }): Promise<void> => {
+    const { setTimer } = createFakeTimers();
+    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, maxPerSession: 2, setTimer });
+
+    const offer1 = offers.create('session-1');
+    const offer2 = offers.create('session-1');
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    assert.isTrue(offers.resolve('session-1', offer1.viewerId, 'v=0\r\nfirst'));
+    assert.equal(await offer1.promise, 'v=0\r\nfirst');
+
+    const offer3 = offers.create('session-1');
+    assert.equal(offers.size, 2);
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    assert.isTrue(offers.resolve('session-1', offer2.viewerId, 'v=0\r\nsecond'));
+    assert.isTrue(offers.resolve('session-1', offer3.viewerId, 'v=0\r\nthird'));
+    assert.equal(await offer2.promise, 'v=0\r\nsecond');
+    assert.equal(await offer3.promise, 'v=0\r\nthird');
+    assert.equal(offers.size, 0);
+  });
+
+  test('frees a waiting offer place when an offer is rejected', async ({ assert }): Promise<void> => {
+    const { setTimer } = createFakeTimers();
+    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, maxPerSession: 2, setTimer });
+
+    const offer1 = offers.create('session-1');
+    const offer2 = offers.create('session-1');
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    const rejection1 = capturePendingOfferError(offer1.promise);
+    assert.isTrue(offers.reject('session-1', offer1.viewerId, ErrorCodeEnum.SESSION_FULL));
+    const error1 = await rejection1;
+    assert.equal(error1.code, ErrorCodeEnum.SESSION_FULL);
+
+    const offer3 = offers.create('session-1');
+    assert.equal(offers.size, 2);
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    assert.isTrue(offers.resolve('session-1', offer2.viewerId, 'v=0\r\nsecond'));
+    assert.isTrue(offers.resolve('session-1', offer3.viewerId, 'v=0\r\nthird'));
+    await offer2.promise;
+    await offer3.promise;
+    assert.equal(offers.size, 0);
+  });
+
+  test('frees a waiting offer place when an offer times out', async ({ assert }): Promise<void> => {
+    const { timers, setTimer } = createFakeTimers();
+    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, maxPerSession: 2, setTimer });
+
+    const offer1 = offers.create('session-1');
+    const offer2 = offers.create('session-1');
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    const rejection1 = capturePendingOfferError(offer1.promise);
+    requireTimer(timers, 0).callback();
+    const error1 = await rejection1;
+    assert.equal(error1.code, ErrorCodeEnum.SENDER_TIMEOUT);
+
+    const offer3 = offers.create('session-1');
+    assert.equal(offers.size, 2);
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    assert.isTrue(offers.resolve('session-1', offer2.viewerId, 'v=0\r\nsecond'));
+    assert.isTrue(offers.resolve('session-1', offer3.viewerId, 'v=0\r\nthird'));
+    await offer2.promise;
+    await offer3.promise;
+    assert.equal(offers.size, 0);
+  });
+
+  test('frees waiting offer places when the session is removed via rejectSession', async ({
+    assert,
+  }): Promise<void> => {
+    const { setTimer } = createFakeTimers();
+    const offers = new PendingOffers({ timeoutMs: DEFAULT_TIMEOUT_MS, maxPerSession: 2, setTimer });
+
+    const offer1 = offers.create('session-1');
+    const offer2 = offers.create('session-1');
+    const otherOffer = offers.create('session-2');
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    const rejection1 = capturePendingOfferError(offer1.promise);
+    const rejection2 = capturePendingOfferError(offer2.promise);
+    offers.rejectSession('session-1', ErrorCodeEnum.SESSION_NOT_FOUND);
+    const error1 = await rejection1;
+    const error2 = await rejection2;
+    assert.equal(error1.code, ErrorCodeEnum.SESSION_NOT_FOUND);
+    assert.equal(error2.code, ErrorCodeEnum.SESSION_NOT_FOUND);
+
+    const replacement1 = offers.create('session-1');
+    const replacement2 = offers.create('session-1');
+    assert.equal(offers.size, 3);
+    capturePendingOfferLimitError(offers, 'session-1');
+
+    assert.isTrue(offers.resolve('session-2', otherOffer.viewerId, 'v=0\r\nother'));
+    assert.isTrue(offers.resolve('session-1', replacement1.viewerId, 'v=0\r\nr1'));
+    assert.isTrue(offers.resolve('session-1', replacement2.viewerId, 'v=0\r\nr2'));
+    await otherOffer.promise;
+    await replacement1.promise;
+    await replacement2.promise;
     assert.equal(offers.size, 0);
   });
 });

@@ -5,6 +5,7 @@ import { ErrorCodeEnum } from '@airsong/protocol';
 /** Options for the store. The timer is injected so timeouts can be driven deterministically and never use real time. */
 export type PendingOffersOptionsType = {
   timeoutMs: number;
+  maxPerSession: number;
   setTimer: (callback: () => void, ms: number) => () => void;
 };
 
@@ -16,6 +17,17 @@ export class PendingOfferError extends Error {
     super(`Pending offer rejected: ${code}`);
     this.name = 'PendingOfferError';
     this.code = code;
+  }
+}
+
+/**
+ * Thrown by {@link PendingOffers.create} when the session already has the most waiting offers it may hold.
+ * The message carries no session id, since it may be logged upstream; the controller turns it into a 429.
+ */
+export class PendingOfferLimitError extends Error {
+  public constructor() {
+    super('Waiting-offer limit reached for this session');
+    this.name = 'PendingOfferLimitError';
   }
 }
 
@@ -37,12 +49,15 @@ type PendingOfferRecordType = {
 export class PendingOffers {
   private readonly timeoutMs: number;
 
+  private readonly maxPerSession: number;
+
   private readonly setTimer: (callback: () => void, ms: number) => () => void;
 
   private readonly offers = new Map<string, PendingOfferRecordType>();
 
   public constructor(options: PendingOffersOptionsType) {
     this.timeoutMs = options.timeoutMs;
+    this.maxPerSession = options.maxPerSession;
     this.setTimer = options.setTimer;
   }
 
@@ -51,6 +66,14 @@ export class PendingOffers {
   }
 
   public create(sessionId: string): { viewerId: string; promise: Promise<string> } {
+    // Cap waiting offers per session before allocating anything: at the limit nothing is stored and no
+    // timer is armed, so a rejected listener leaves no trace and frees up as each offer settles. The
+    // count scans the live map, so every settle path (resolve, reject, timeout, session removal) frees a
+    // place automatically. Only this session is affected; others keep their own count.
+    if (this.countForSession(sessionId) >= this.maxPerSession) {
+      throw new PendingOfferLimitError();
+    }
+
     const viewerId = randomUUID();
 
     // The executor runs synchronously, so these placeholders are replaced with the real callbacks before use.
@@ -132,6 +155,18 @@ export class PendingOffers {
     }
     this.finalize(record);
     record.reject(new PendingOfferError(ErrorCodeEnum.SENDER_TIMEOUT));
+  }
+
+  private countForSession(sessionId: string): number {
+    // Presence in the map is the "still waiting" state, so this live count drops as soon as any offer of
+    // the session is settled and removed by finalize(), which frees a place for the next listener.
+    let count = 0;
+    for (const record of this.offers.values()) {
+      if (record.sessionId === sessionId) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private take(sessionId: string, viewerId: string): PendingOfferRecordType | null {

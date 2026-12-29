@@ -8,8 +8,9 @@ import {
   type OfferEventType,
 } from '@airsong/protocol';
 
-import { PendingOfferError } from '#sessions/pending_offers';
-import { type SessionViewType } from '#sessions/session_registry';
+import { DEFAULT_MAX_SESSIONS_PER_NETWORK, DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION } from '#config/limits';
+import { PendingOfferError, PendingOfferLimitError } from '#sessions/pending_offers';
+import { SessionLimitError, type SessionViewType } from '#sessions/session_registry';
 import { SignalingHub } from '#sessions/signaling_hub';
 
 import { createManualClock, type ManualClockType } from '../helpers/manual_timers.js';
@@ -278,7 +279,14 @@ async function capturePendingOfferError(promise: Promise<unknown>): Promise<Pend
 
 function createTestHub(
   clock: ManualClockType,
-  overrides: Partial<{ graceMs: number; offerTimeoutMs: number; pingMs: number; sweepMs: number }> = {},
+  overrides: Partial<{
+    graceMs: number;
+    offerTimeoutMs: number;
+    pingMs: number;
+    sweepMs: number;
+    maxSessionsPerNetwork: number;
+    maxWaitingListenersPerSession: number;
+  }> = {},
 ): SignalingHub {
   return new SignalingHub({
     now: clock.now,
@@ -287,6 +295,8 @@ function createTestHub(
     offerTimeoutMs: overrides.offerTimeoutMs ?? OFFER_TIMEOUT_MS,
     pingMs: overrides.pingMs ?? PING_MS,
     sweepMs: overrides.sweepMs ?? SWEEP_MS,
+    maxSessionsPerNetwork: overrides.maxSessionsPerNetwork ?? DEFAULT_MAX_SESSIONS_PER_NETWORK,
+    maxWaitingListenersPerSession: overrides.maxWaitingListenersPerSession ?? DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION,
   });
 }
 
@@ -781,6 +791,32 @@ test.group('SignalingHub', (group): void => {
           sink.destroy();
         }
       }
+    }
+  });
+
+  test('passes maxSessionsPerNetwork and maxWaitingListenersPerSession to their stores', async ({
+    assert,
+  }): Promise<void> => {
+    const customHub = createTestHub(clock, { maxSessionsPerNetwork: 2, maxWaitingListenersPerSession: 2 });
+    try {
+      const first = createSession(customHub, 'First');
+      createSession(customHub, 'Second');
+      assert.throws((): void => {
+        createSession(customHub, 'Overflow');
+      }, SessionLimitError);
+
+      const offer1 = customHub.offers.create(first.sessionId);
+      const offer2 = customHub.offers.create(first.sessionId);
+      assert.throws((): void => {
+        customHub.offers.create(first.sessionId);
+      }, PendingOfferLimitError);
+
+      assert.isTrue(customHub.offers.resolve(first.sessionId, offer1.viewerId, 'v=0\r\n'));
+      assert.isTrue(customHub.offers.resolve(first.sessionId, offer2.viewerId, 'v=0\r\n'));
+      await offer1.promise;
+      await offer2.promise;
+    } finally {
+      customHub.close();
     }
   });
 });

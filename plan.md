@@ -286,7 +286,8 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
 - [x] `POST /api/sessions/:id/answers/:viewerId` resolves the pending offer.
 - [x] `PATCH /api/sessions/:id` (Bearer) updates `discoverable` on the live session, validated by `updateSessionSchema` from `@airsong/protocol` → 204. Antigravity writes its functional test first (test-first), like the other sender endpoints — not implemented in PR #5.
 - [x] Rate limits: 10 session creations per IP per minute.
-- [x] At most 50 live sessions per network (`MAX_SESSIONS_PER_NETWORK` in `apps/server/config/limits.ts`); the next creation gets 429 `RATE_LIMITED`.
+- [x] At most `MAX_SESSIONS_PER_NETWORK` live sessions per network (env var, default 50 via `DEFAULT_MAX_SESSIONS_PER_NETWORK` in `apps/server/config/limits.ts`); the next creation gets 429 `RATE_LIMITED`.
+- [x] At most `MAX_WAITING_LISTENERS_PER_SESSION` listeners of one session waiting for the sender's answer at once (env var, default 10 via `DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION` in `apps/server/config/limits.ts`); the next `POST /api/sessions/:code/whep` gets 429 `RATE_LIMITED` at once, without notifying the sender or affecting the waiting listeners, and it does not count as a failed code lookup.
 - [x] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 7: Receiver WHEP endpoints and discovery**
@@ -471,7 +472,7 @@ This phase back-fills the suites for work finished before the test-first rule. A
   - `app`
   - `caddy` for automatic HTTPS
   - an optional `coturn` profile with `use-auth-secret`, a fixed relay port range, and `denied-peer-ip` for private ranges so the relay can't reach internal networks
-- [ ] Add `.env.example`. In a `.env` value a literal `$` must be written `\$`, because AdonisJS substitutes `$NAME` references (so a `TURN_SECRET` or `APP_KEY` containing `$` needs escaping).
+- [ ] Add `.env.example`. Include `MAX_SESSIONS_PER_NETWORK` (default 50) and `MAX_WAITING_LISTENERS_PER_SESSION` (default 10) as commented-out optional whole numbers above 0. In a `.env` value a literal `$` must be written `\$`, because AdonisJS substitutes `$NAME` references (so a `TURN_SECRET` or `APP_KEY` containing `$` needs escaping).
 - [ ] `.github/workflows/ci.yml`:
   - Node 26.13, `npm ci`
   - commitlint on every commit in the PR: `npx commitlint --from origin/main --to HEAD --verbose`

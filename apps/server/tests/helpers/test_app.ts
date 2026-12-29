@@ -32,14 +32,16 @@ function applyTestEnv(): void {
   process.env.APP_URL = 'http://127.0.0.1';
   process.env.TRUST_PROXY = 'loopback';
   process.env.ALLOWED_ORIGINS = 'https://sender.test';
-  // Remove ICE settings so a developer's shell environment cannot alter the default endpoint tests.
+  // Remove ICE and limit settings so a developer's shell environment cannot alter the default endpoint tests.
   delete process.env.STUN_URLS;
   delete process.env.TURN_URLS;
   delete process.env.TURN_USERNAME;
   delete process.env.TURN_CREDENTIAL;
   delete process.env.TURN_SECRET;
   delete process.env.TURN_TTL;
-  // Point dot-env at the .env-free tests folder, so a developer's apps/server/.env can't refill the ICE vars just deleted.
+  delete process.env.MAX_SESSIONS_PER_NETWORK;
+  delete process.env.MAX_WAITING_LISTENERS_PER_SESSION;
+  // Point dot-env at the .env-free tests folder, so a developer's apps/server/.env can't refill the deleted vars.
   process.env.ENV_PATH = TESTS_DIR;
 }
 

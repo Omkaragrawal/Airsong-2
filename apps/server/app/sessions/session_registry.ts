@@ -10,8 +10,6 @@ import {
   type PlatformEnum,
 } from '@airsong/protocol';
 
-import { MAX_SESSIONS_PER_NETWORK } from '#config/limits';
-
 /** Options for a registry. The clock and grace period are injected so the store never reads real time itself. */
 export type SessionRegistryOptionsType = {
   /**
@@ -20,6 +18,8 @@ export type SessionRegistryOptionsType = {
    */
   now: () => number;
   graceMs: number;
+  /** The most live sessions one network may hold; the provider reads it from the env, defaulting via config/limits. */
+  maxSessionsPerNetwork: number;
   generateCode?: () => string;
 };
 
@@ -55,9 +55,9 @@ type SessionRecordType = {
 };
 
 /**
- * Thrown by {@link SessionRegistry.create} when the caller's network already holds
- * {@link MAX_SESSIONS_PER_NETWORK} live sessions. The message carries no IP or network key, since it may
- * be logged upstream; the controller turns it into a 429.
+ * Thrown by {@link SessionRegistry.create} when the caller's network already holds the configured
+ * per-network limit of live sessions. The message carries no IP or network key, since it may be logged
+ * upstream; the controller turns it into a 429.
  */
 export class SessionLimitError extends Error {
   public constructor() {
@@ -82,6 +82,8 @@ export class SessionRegistry {
 
   private readonly graceMs: number;
 
+  private readonly maxSessionsPerNetwork: number;
+
   private readonly generateCode: () => string;
 
   private readonly sessions = new Map<string, SessionRecordType>();
@@ -93,6 +95,7 @@ export class SessionRegistry {
   public constructor(options: SessionRegistryOptionsType) {
     this.now = options.now;
     this.graceMs = options.graceMs;
+    this.maxSessionsPerNetwork = options.maxSessionsPerNetwork;
     this.generateCode = options.generateCode ?? defaultGenerateCode;
   }
 
@@ -101,7 +104,7 @@ export class SessionRegistry {
     // Cap live sessions per network before allocating anything (no token, code or stored record on a
     // rejection). The creation rate limit alone can't bound this: a session lives as long as its sender
     // stays connected.
-    if (this.liveSessionCountForNetwork(key) >= MAX_SESSIONS_PER_NETWORK) {
+    if (this.liveSessionCountForNetwork(key) >= this.maxSessionsPerNetwork) {
       throw new SessionLimitError();
     }
 

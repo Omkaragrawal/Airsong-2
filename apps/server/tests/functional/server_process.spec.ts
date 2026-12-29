@@ -9,13 +9,14 @@ import {
   createSessionResponseSchema,
   ErrorCodeEnum,
   iceServersResponseSchema,
+  offerEventSchema,
   PlatformEnum,
   SseEventEnum,
   type CreateSessionResponseType,
   type IceServersResponseType,
 } from '@airsong/protocol';
 
-import { TEST_TIMEOUT_MS } from '../helpers/http.js';
+import { assertErrorBody, TEST_TIMEOUT_MS } from '../helpers/http.js';
 
 const TEST_APP_KEY = 'test-only-app-key-do-not-use-in-production-0000';
 const SERVER_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -743,5 +744,145 @@ test.group('Server process', (group): void => {
     const output = spawned.logs();
     assert.isTrue(output.includes('TURN_URLS'), 'Startup failure output must name TURN_URLS');
     assert.isFalse(output.includes(secretMarker), 'Startup failure output must not contain TURN_SECRET');
+  });
+
+  test('refuses a second session on the same network when MAX_SESSIONS_PER_NETWORK is 1', async ({
+    assert,
+  }): Promise<void> => {
+    activeServer = await startServerProcess({ MAX_SESSIONS_PER_NETWORK: '1' });
+    await createSession(activeServer.baseUrl);
+
+    const secondRes = await fetch(`${activeServer.baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Second Session',
+        platform: PlatformEnum.LINUX,
+        discoverable: false,
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    await assertErrorBody(assert, secondRes, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+
+    assert.isTrue(activeServer.sendSigterm());
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+  });
+
+  test('refuses a second waiting listener when MAX_WAITING_LISTENERS_PER_SESSION is 1 while answering the first', async ({
+    assert,
+  }): Promise<void> => {
+    activeServer = await startServerProcess({ MAX_WAITING_LISTENERS_PER_SESSION: '1' });
+    const created = await createSession(activeServer.baseUrl);
+    const sse = await openSseStream(
+      `${activeServer.baseUrl}/api/sessions/${created.sessionId}/events`,
+      created.senderToken,
+      openClients,
+    );
+
+    const firstFrame = await sse.nextFrame();
+    assert.equal(firstFrame.event, SseEventEnum.PING);
+
+    const firstWhepPromise = fetch(`${activeServer.baseUrl}/api/sessions/${created.code}/whep`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/sdp' },
+      body: VALID_SDP,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    let offerFrame = await sse.nextFrame();
+    for (;;) {
+      if (offerFrame.event !== (SseEventEnum.PING as string)) {
+        break;
+      }
+      offerFrame = await sse.nextFrame();
+    }
+    assert.equal(offerFrame.event, SseEventEnum.OFFER);
+    const offer = offerEventSchema.parse(JSON.parse(offerFrame.data) as unknown);
+
+    const secondWhepRes = await fetch(`${activeServer.baseUrl}/api/sessions/${created.code}/whep`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/sdp' },
+      body: VALID_SDP,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    await assertErrorBody(assert, secondWhepRes, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+
+    const answerSdp = 'v=0\r\no=- 999 2 IN IP4 127.0.0.1\r\ns=Answer\r\nt=0 0\r\n';
+    const answerRes = await fetch(
+      `${activeServer.baseUrl}/api/sessions/${created.sessionId}/answers/${offer.viewerId}`,
+      {
+        method: 'POST',
+        headers: { 'authorization': `Bearer ${created.senderToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sdp: answerSdp }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      },
+    );
+    await answerRes.body?.cancel();
+    assert.equal(answerRes.status, 204);
+
+    const firstWhepRes = await firstWhepPromise;
+    assert.equal(firstWhepRes.status, 201);
+    assert.equal(await firstWhepRes.text(), answerSdp);
+
+    assert.isTrue(activeServer.sendSigterm());
+    await sse.readUntilEnd();
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+  });
+
+  test('accepts two sessions when MAX_SESSIONS_PER_NETWORK and MAX_WAITING_LISTENERS_PER_SESSION are empty', async ({
+    assert,
+  }): Promise<void> => {
+    activeServer = await startServerProcess({
+      MAX_SESSIONS_PER_NETWORK: '',
+      MAX_WAITING_LISTENERS_PER_SESSION: '',
+    });
+
+    const first = await createSession(activeServer.baseUrl);
+    const second = await createSession(activeServer.baseUrl);
+    assert.notEqual(first.sessionId, second.sessionId);
+
+    assert.isTrue(activeServer.sendSigterm());
+    const exitResult = await activeServer.waitForClose(SHUTDOWN_TIMEOUT_MS);
+    assert.equal(exitResult.code, 0);
+  });
+
+  test('exits non-zero with MAX_SESSIONS_PER_NETWORK named when given an invalid value', async ({
+    assert,
+  }): Promise<void> => {
+    // Bypass waitForHealth so a failed startup exit can be inspected directly instead of throwing.
+    const { spawned } = await spawnServerProcess({ MAX_SESSIONS_PER_NETWORK: '0' });
+    activeServer = spawned;
+
+    const exitResult = await spawned.waitForClose(HEALTH_TIMEOUT_MS);
+    assert.isNull(exitResult.signal);
+    assert.isNumber(exitResult.code);
+    assert.notEqual(exitResult.code, 0);
+
+    const output = spawned.logs();
+    assert.isTrue(
+      output.includes('MAX_SESSIONS_PER_NETWORK'),
+      'Startup failure output must name MAX_SESSIONS_PER_NETWORK',
+    );
+  });
+
+  test('exits non-zero with MAX_WAITING_LISTENERS_PER_SESSION named when given an invalid value', async ({
+    assert,
+  }): Promise<void> => {
+    // Bypass waitForHealth so a failed startup exit can be inspected directly instead of throwing.
+    const { spawned } = await spawnServerProcess({ MAX_WAITING_LISTENERS_PER_SESSION: '1.5' });
+    activeServer = spawned;
+
+    const exitResult = await spawned.waitForClose(HEALTH_TIMEOUT_MS);
+    assert.isNull(exitResult.signal);
+    assert.isNumber(exitResult.code);
+    assert.notEqual(exitResult.code, 0);
+
+    const output = spawned.logs();
+    assert.isTrue(
+      output.includes('MAX_WAITING_LISTENERS_PER_SESSION'),
+      'Startup failure output must name MAX_WAITING_LISTENERS_PER_SESSION',
+    );
   });
 });

@@ -16,7 +16,11 @@ import {
   type ViewerLeftEventType,
 } from '@airsong/protocol';
 
-import { MAX_FAILED_LOOKUPS } from '#config/limits';
+import {
+  DEFAULT_MAX_SESSIONS_PER_NETWORK,
+  DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION,
+  MAX_FAILED_LOOKUPS,
+} from '#config/limits';
 import { SignalingHub } from '#sessions/signaling_hub';
 
 import {
@@ -234,6 +238,8 @@ test.group('Receiver endpoints', (group): void => {
       offerTimeoutMs: OFFER_TIMEOUT_MS,
       pingMs: PING_MS,
       sweepMs: SWEEP_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
+      maxWaitingListenersPerSession: DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION,
     });
     testApp.swapHub(hub);
     openClients = new Set<HttpSseClientType>();
@@ -1393,5 +1399,373 @@ test.group('Receiver endpoints', (group): void => {
         socket.destroy();
       }
     }
+  });
+
+  test('POST /api/sessions/:code/whep returns 429 RATE_LIMITED at once above limit without notifying sender or affecting waiting listeners', async ({
+    assert,
+  }): Promise<void> => {
+    const maxWaitingListenersPerSession = 2;
+    hub.close();
+    hub = new SignalingHub({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      graceMs: GRACE_MS,
+      offerTimeoutMs: OFFER_TIMEOUT_MS,
+      pingMs: PING_MS,
+      sweepMs: SWEEP_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
+      maxWaitingListenersPerSession,
+    });
+    testApp.swapHub(hub);
+
+    const { created, sseClient } = await createStreamedSession({
+      baseUrl: testApp.baseUrl,
+      ip: clientIp,
+      openClients,
+    });
+
+    const whepPromise1 = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer1 = await readOfferFrame(assert, sseClient);
+
+    const whepPromise2 = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer2 = await readOfferFrame(assert, sseClient);
+    assert.equal(hub.offers.size, maxWaitingListenersPerSession);
+
+    const overflowRes = requireFetchResponse(
+      await startWhepPost({
+        baseUrl: testApp.baseUrl,
+        codePath: created.code,
+        ip: nextClientIp(),
+        sdp: VALID_SDP,
+      }),
+      'over-limit WHEP',
+    );
+    await assertErrorBody(assert, overflowRes, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+    assert.equal(hub.offers.size, maxWaitingListenersPerSession);
+    await assertNoPriorSseEvents({ assert, hub, sessionId: created.sessionId, sseClient });
+
+    // With no place free, a bad SDP is still 400 INVALID_SDP: the SDP check runs before the limit, so the
+    // 429 never masks it, and nothing is queued (offers.size is unchanged).
+    const badSdpWhileFull = requireFetchResponse(
+      await startWhepPost({
+        baseUrl: testApp.baseUrl,
+        codePath: created.code,
+        ip: nextClientIp(),
+        sdp: 'not-an-sdp',
+      }),
+      'bad SDP while over limit',
+    );
+    await assertErrorBody(assert, badSdpWhileFull, { status: 400, code: ErrorCodeEnum.INVALID_SDP });
+    assert.equal(hub.offers.size, maxWaitingListenersPerSession);
+
+    const answer1Sdp = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=Answer 1\r\nt=0 0\r\n';
+    const answer1Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer1.viewerId,
+      ip: clientIp,
+      body: { sdp: answer1Sdp },
+    });
+    assert.equal(answer1Res.status, 204);
+    const whepRes1 = requireFetchResponse(await whepPromise1, 'first waiting listener');
+    assert.equal(whepRes1.status, 201);
+    assert.equal(await whepRes1.text(), answer1Sdp);
+
+    // The freed place accepts the next listener while offer2 is still waiting.
+    const whepPromise3 = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer3 = await readOfferFrame(assert, sseClient);
+    assert.equal(hub.offers.size, maxWaitingListenersPerSession);
+
+    const answer2Sdp = 'v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=Answer 2\r\nt=0 0\r\n';
+    const answer3Sdp = 'v=0\r\no=- 3 2 IN IP4 127.0.0.1\r\ns=Answer 3\r\nt=0 0\r\n';
+    const answer2Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer2.viewerId,
+      ip: clientIp,
+      body: { sdp: answer2Sdp },
+    });
+    assert.equal(answer2Res.status, 204);
+    const answer3Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer3.viewerId,
+      ip: clientIp,
+      body: { sdp: answer3Sdp },
+    });
+    assert.equal(answer3Res.status, 204);
+
+    const whepRes2 = requireFetchResponse(await whepPromise2, 'second waiting listener');
+    assert.equal(whepRes2.status, 201);
+    assert.equal(await whepRes2.text(), answer2Sdp);
+
+    const whepRes3 = requireFetchResponse(await whepPromise3, 'listener after freed slot');
+    assert.equal(whepRes3.status, 201);
+    assert.equal(await whepRes3.text(), answer3Sdp);
+    assert.equal(hub.offers.size, 0);
+  });
+
+  test('POST /api/sessions/:code/whep waiting-listener rejections do not count toward failed code lookups', async ({
+    assert,
+  }): Promise<void> => {
+    const maxWaitingListenersPerSession = 2;
+    hub.close();
+    hub = new SignalingHub({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      graceMs: GRACE_MS,
+      offerTimeoutMs: OFFER_TIMEOUT_MS,
+      pingMs: PING_MS,
+      sweepMs: SWEEP_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
+      maxWaitingListenersPerSession,
+    });
+    testApp.swapHub(hub);
+
+    const { created, sseClient } = await createStreamedSession({
+      baseUrl: testApp.baseUrl,
+      ip: clientIp,
+      openClients,
+    });
+
+    const whepPromise1 = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer1 = await readOfferFrame(assert, sseClient);
+
+    const whepPromise2 = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer2 = await readOfferFrame(assert, sseClient);
+
+    const badCode = unusedSessionCode(hub);
+    const probeIp = nextClientIp();
+    for (let index = 0; index < MAX_FAILED_LOOKUPS + 1; index += 1) {
+      const overLimitRes = requireFetchResponse(
+        await startWhepPost({
+          baseUrl: testApp.baseUrl,
+          codePath: created.code,
+          ip: probeIp,
+          sdp: VALID_SDP,
+        }),
+        `over-limit WHEP ${index}`,
+      );
+      await assertErrorBody(assert, overLimitRes, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+    }
+
+    const summaryAfterOverLimit = await sendRequest(`${testApp.baseUrl}/api/sessions/${created.code}`, {
+      method: 'GET',
+      ip: probeIp,
+    });
+    assert.equal(summaryAfterOverLimit.status, 200);
+
+    for (let index = 0; index < MAX_FAILED_LOOKUPS; index += 1) {
+      const missRes = await sendRequest(`${testApp.baseUrl}/api/sessions/${badCode}`, {
+        method: 'GET',
+        ip: probeIp,
+      });
+      await assertErrorBody(assert, missRes, { status: 404, code: ErrorCodeEnum.SESSION_NOT_FOUND });
+    }
+    const probeExhausted = await sendRequest(`${testApp.baseUrl}/api/sessions/${badCode}`, {
+      method: 'GET',
+      ip: probeIp,
+    });
+    assertRetryAfterHeader(assert, probeExhausted);
+    await assertErrorBody(assert, probeExhausted, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+
+    // Waiting-listener rejections neither add to nor reset an existing failed-lookup count.
+    const midIp = nextClientIp();
+    const firstBatch = Math.floor(MAX_FAILED_LOOKUPS / 2);
+    const secondBatch = MAX_FAILED_LOOKUPS - firstBatch;
+    for (let index = 0; index < firstBatch; index += 1) {
+      const missRes = await sendRequest(`${testApp.baseUrl}/api/sessions/${badCode}`, {
+        method: 'GET',
+        ip: midIp,
+      });
+      await assertErrorBody(assert, missRes, { status: 404, code: ErrorCodeEnum.SESSION_NOT_FOUND });
+    }
+    const midOverLimitRes = requireFetchResponse(
+      await startWhepPost({
+        baseUrl: testApp.baseUrl,
+        codePath: created.code,
+        ip: midIp,
+        sdp: VALID_SDP,
+      }),
+      'mid-count over-limit WHEP',
+    );
+    await assertErrorBody(assert, midOverLimitRes, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+    for (let index = 0; index < secondBatch; index += 1) {
+      const missRes = await sendRequest(`${testApp.baseUrl}/api/sessions/${badCode}`, {
+        method: 'GET',
+        ip: midIp,
+      });
+      await assertErrorBody(assert, missRes, { status: 404, code: ErrorCodeEnum.SESSION_NOT_FOUND });
+    }
+    const midExhausted = await sendRequest(`${testApp.baseUrl}/api/sessions/${badCode}`, {
+      method: 'GET',
+      ip: midIp,
+    });
+    assertRetryAfterHeader(assert, midExhausted);
+    await assertErrorBody(assert, midExhausted, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+
+    const answer1Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer1.viewerId,
+      ip: clientIp,
+      body: { sdp: VALID_SDP },
+    });
+    assert.equal(answer1Res.status, 204);
+    const answer2Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer2.viewerId,
+      ip: clientIp,
+      body: { sdp: VALID_SDP },
+    });
+    assert.equal(answer2Res.status, 204);
+    const whepRes1 = requireFetchResponse(await whepPromise1, 'waiting listener 1');
+    assert.equal(whepRes1.status, 201);
+    const whepRes2 = requireFetchResponse(await whepPromise2, 'waiting listener 2');
+    assert.equal(whepRes2.status, 201);
+  });
+
+  test('POST /api/sessions/:code/whep accepts the next listener after a waiting listener disconnects or times out', async ({
+    assert,
+  }): Promise<void> => {
+    hub.close();
+    hub = new SignalingHub({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      graceMs: GRACE_MS,
+      offerTimeoutMs: OFFER_TIMEOUT_MS,
+      pingMs: PING_MS,
+      sweepMs: SWEEP_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
+      maxWaitingListenersPerSession: 1,
+    });
+    testApp.swapHub(hub);
+
+    const { created, sseClient } = await createStreamedSession({
+      baseUrl: testApp.baseUrl,
+      ip: clientIp,
+      openClients,
+    });
+
+    const controller = new AbortController();
+    const disconnectedPromise = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+      signal: controller.signal,
+    });
+    const offer1 = await readOfferFrame(assert, sseClient);
+
+    const blockedOnDisconnect = requireFetchResponse(
+      await startWhepPost({
+        baseUrl: testApp.baseUrl,
+        codePath: created.code,
+        ip: nextClientIp(),
+        sdp: VALID_SDP,
+      }),
+      'blocked while listener 1 connected',
+    );
+    await assertErrorBody(assert, blockedOnDisconnect, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+
+    controller.abort();
+    const disconnectedResult = await disconnectedPromise;
+    assert.isFalse(disconnectedResult.ok);
+    const leftAfterDisconnect = await readViewerLeftFrame(assert, sseClient);
+    assert.equal(leftAfterDisconnect.viewerId, offer1.viewerId);
+
+    const afterDisconnectPromise = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer2 = await readOfferFrame(assert, sseClient);
+    const answer2Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer2.viewerId,
+      ip: clientIp,
+      body: { sdp: VALID_SDP },
+    });
+    assert.equal(answer2Res.status, 204);
+    const afterDisconnectRes = requireFetchResponse(await afterDisconnectPromise, 'listener after disconnect');
+    assert.equal(afterDisconnectRes.status, 201);
+
+    const timedOutPromise = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer3 = await readOfferFrame(assert, sseClient);
+
+    const blockedOnTimeout = requireFetchResponse(
+      await startWhepPost({
+        baseUrl: testApp.baseUrl,
+        codePath: created.code,
+        ip: nextClientIp(),
+        sdp: VALID_SDP,
+      }),
+      'blocked while listener 3 waiting',
+    );
+    await assertErrorBody(assert, blockedOnTimeout, { status: 429, code: ErrorCodeEnum.RATE_LIMITED });
+
+    clock.advanceBy(OFFER_TIMEOUT_MS);
+    const timedOutRes = requireFetchResponse(await timedOutPromise, 'timed out listener');
+    await assertErrorBody(assert, timedOutRes, { status: 504, code: ErrorCodeEnum.SENDER_TIMEOUT });
+    const leftAfterTimeout = await readViewerLeftFrame(assert, sseClient);
+    assert.equal(leftAfterTimeout.viewerId, offer3.viewerId);
+
+    const afterTimeoutPromise = startWhepPost({
+      baseUrl: testApp.baseUrl,
+      codePath: created.code,
+      ip: nextClientIp(),
+      sdp: VALID_SDP,
+    });
+    const offer4 = await readOfferFrame(assert, sseClient);
+    const answer4Res = await answerOfferViaHttp({
+      baseUrl: testApp.baseUrl,
+      sessionId: created.sessionId,
+      senderToken: created.senderToken,
+      viewerId: offer4.viewerId,
+      ip: clientIp,
+      body: { sdp: VALID_SDP },
+    });
+    assert.equal(answer4Res.status, 204);
+    const afterTimeoutRes = requireFetchResponse(await afterTimeoutPromise, 'listener after timeout');
+    assert.equal(afterTimeoutRes.status, 201);
   });
 });

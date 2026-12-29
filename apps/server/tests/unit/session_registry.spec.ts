@@ -7,7 +7,7 @@ import {
   type NearbySessionType,
 } from '@airsong/protocol';
 
-import { MAX_SESSIONS_PER_NETWORK } from '#config/limits';
+import { DEFAULT_MAX_SESSIONS_PER_NETWORK } from '#config/limits';
 import {
   SessionLimitError,
   SessionRegistry,
@@ -65,6 +65,7 @@ test.group('SessionRegistry', (): void => {
     const options: SessionRegistryOptionsType = {
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     };
     const registry = new SessionRegistry(options);
 
@@ -98,6 +99,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
       generateCode: (): string => {
         codeCalls += 1;
         return sequence();
@@ -132,6 +134,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
       generateCode: createCodeSequence(['ABC234']),
     });
     const created = registry.create(DEFAULT_INPUT);
@@ -150,6 +153,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
       generateCode: createCodeSequence(['CDE345']),
     });
     const created = registry.create(DEFAULT_INPUT);
@@ -186,6 +190,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
       generateCode: createCodeSequence(['AAA222', 'BBB333', 'CCC444', 'DDD555', 'EEE666', 'FFF777']),
     });
 
@@ -263,6 +268,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const first = registry.create(DEFAULT_INPUT);
@@ -284,6 +290,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -317,6 +324,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -348,6 +356,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -374,6 +383,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const first = registry.create({ ...DEFAULT_INPUT, name: 'First' });
@@ -399,6 +409,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -419,6 +430,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -442,6 +454,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
       generateCode: createCodeSequence(['AAAA22', 'AAAA22']),
     });
 
@@ -465,6 +478,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -488,6 +502,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create({ ...DEFAULT_INPUT, ip: nonIp });
@@ -508,6 +523,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
     const created = registry.create(DEFAULT_INPUT);
 
@@ -532,6 +548,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -551,6 +568,7 @@ test.group('SessionRegistry', (): void => {
       const registry = new SessionRegistry({
         now: (): number => nowMs,
         graceMs: DEFAULT_GRACE_MS,
+        maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
       });
       const created = registry.create(DEFAULT_INPUT);
       nowMs = created.expiresAt;
@@ -581,6 +599,7 @@ test.group('SessionRegistry', (): void => {
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
     });
 
     const created = registry.create(DEFAULT_INPUT);
@@ -590,18 +609,20 @@ test.group('SessionRegistry', (): void => {
     assert.isNull(registry.byId(created.sessionId));
   });
 
-  test('enforces MAX_SESSIONS_PER_NETWORK per IPv4 network without storing rejected sessions', ({ assert }): void => {
+  test('enforces maxSessionsPerNetwork per IPv4 network without storing rejected sessions', ({ assert }): void => {
+    const maxSessionsPerNetwork = 3;
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork,
     });
     const fullIp = '203.0.113.10';
     const created: CreateSessionResponseType[] = [];
 
-    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+    for (let index = 0; index < maxSessionsPerNetwork; index += 1) {
       created.push(registry.create({ ...DEFAULT_INPUT, name: `Sender ${index}`, discoverable: true, ip: fullIp }));
     }
-    assert.lengthOf(created, MAX_SESSIONS_PER_NETWORK);
+    assert.lengthOf(created, maxSessionsPerNetwork);
 
     assert.throws((): void => {
       registry.create({ ...DEFAULT_INPUT, name: 'Overflow', discoverable: true, ip: fullIp });
@@ -625,15 +646,17 @@ test.group('SessionRegistry', (): void => {
   });
 
   test('shares the per-network limit within one IPv6 /64 and isolates other /64 prefixes', ({ assert }): void => {
+    const maxSessionsPerNetwork = 3;
     const registry = new SessionRegistry({
       now: (): number => BASE_NOW_MS,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork,
     });
     const subnetA1 = '2001:db8:cafe:1001::1';
     const subnetA2 = '2001:db8:cafe:1001::2';
     const subnetB = '2001:db8:cafe:1002::1';
 
-    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+    for (let index = 0; index < maxSessionsPerNetwork; index += 1) {
       const ip = index === 0 ? subnetA1 : subnetA2;
       registry.create({ ...DEFAULT_INPUT, name: `Subnet A ${index}`, ip });
     }
@@ -653,14 +676,16 @@ test.group('SessionRegistry', (): void => {
     assert,
   }): void => {
     let nowMs = BASE_NOW_MS;
+    const maxSessionsPerNetwork = 3;
     const registry = new SessionRegistry({
       now: (): number => nowMs,
       graceMs: DEFAULT_GRACE_MS,
+      maxSessionsPerNetwork,
     });
 
     const networkOneIp = '203.0.113.20';
     const networkOneSessions: CreateSessionResponseType[] = [];
-    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+    for (let index = 0; index < maxSessionsPerNetwork; index += 1) {
       networkOneSessions.push(registry.create({ ...DEFAULT_INPUT, name: `Net1 ${index}`, ip: networkOneIp }));
     }
     assert.throws((): void => {
@@ -681,7 +706,7 @@ test.group('SessionRegistry', (): void => {
 
     const networkTwoIp = '203.0.113.21';
     const expiringSession = registry.create({ ...DEFAULT_INPUT, name: 'Net2 Expiring', ip: networkTwoIp });
-    for (let index = 1; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+    for (let index = 1; index < maxSessionsPerNetwork; index += 1) {
       const attached = registry.create({ ...DEFAULT_INPUT, name: `Net2 Attached ${index}`, ip: networkTwoIp });
       requireConnectionId(registry.attachSender(attached.sessionId), `Net2 Attached ${index}`);
     }

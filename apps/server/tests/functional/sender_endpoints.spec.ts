@@ -10,7 +10,7 @@ import {
   type OfferEventType,
 } from '@airsong/protocol';
 
-import { MAX_SESSIONS_PER_NETWORK } from '#config/limits';
+import { DEFAULT_MAX_SESSIONS_PER_NETWORK, DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION } from '#config/limits';
 import { PendingOfferError } from '#sessions/pending_offers';
 import { type SessionViewType } from '#sessions/session_registry';
 import { SignalingHub } from '#sessions/signaling_hub';
@@ -89,6 +89,8 @@ test.group('Sender endpoints', (group): void => {
       offerTimeoutMs: OFFER_TIMEOUT_MS,
       pingMs: PING_MS,
       sweepMs: SWEEP_MS,
+      maxSessionsPerNetwork: DEFAULT_MAX_SESSIONS_PER_NETWORK,
+      maxWaitingListenersPerSession: DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION,
     });
     testApp.swapHub(hub);
     openClients = new Set<HttpSseClientType>();
@@ -1068,9 +1070,23 @@ test.group('Sender endpoints', (group): void => {
   test('POST /api/sessions returns 429 RATE_LIMITED without Retry-After when the network limit is full', async ({
     assert,
   }): Promise<void> => {
+    const maxSessionsPerNetwork = 3;
+    hub.close();
+    hub = new SignalingHub({
+      now: clock.now,
+      setTimer: clock.setTimer,
+      graceMs: GRACE_MS,
+      offerTimeoutMs: OFFER_TIMEOUT_MS,
+      pingMs: PING_MS,
+      sweepMs: SWEEP_MS,
+      maxSessionsPerNetwork,
+      maxWaitingListenersPerSession: DEFAULT_MAX_WAITING_LISTENERS_PER_SESSION,
+    });
+    testApp.swapHub(hub);
+
     // Seed directly on the hub so the HTTP creation rate limiter does not answer before the network limit.
     const seeded: CreateSessionResponseType[] = [];
-    for (let index = 0; index < MAX_SESSIONS_PER_NETWORK; index += 1) {
+    for (let index = 0; index < maxSessionsPerNetwork; index += 1) {
       seeded.push(
         hub.sessions.create({
           name: `Seeded ${index}`,

@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 
 import { type ApplicationService } from '@adonisjs/core/types';
 
+import env from '#start/env';
 import { SignalingHub } from '#sessions/signaling_hub';
 
 /** Grace after a sender disconnects before its session expires. */
@@ -51,6 +52,10 @@ export default class SignalingProvider {
         offerTimeoutMs: OFFER_TIMEOUT_MS,
         pingMs: PING_MS,
         sweepMs: SWEEP_MS,
+        // start/env.ts has already validated these (a bad value stopped the server at startup), so here
+        // they are finished positive integers; this provider is the only place the env is read.
+        maxSessionsPerNetwork: env.get('MAX_SESSIONS_PER_NETWORK'),
+        maxWaitingListenersPerSession: env.get('MAX_WAITING_LISTENERS_PER_SESSION'),
       });
       return this.hub;
     });

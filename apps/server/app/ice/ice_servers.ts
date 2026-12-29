@@ -3,6 +3,8 @@ import { isIPv6 } from 'node:net';
 
 import { type IceServersResponseType, type IceServerType } from '@airsong/protocol';
 
+import { parsePositiveInteger } from '#start/positive_integer';
+
 /**
  * The STUN/TURN settings a sender or receiver hands to its RTCPeerConnection, read from env.
  * Pure and framework-free: `parseIceConfig` validates once at boot (so a mistake stops the server
@@ -110,21 +112,6 @@ function validateUrlList(urls: readonly string[], kind: IceUrlKindType): void {
   });
 }
 
-/** TURN_TTL: a trimmed whole number of seconds above zero; always validated since `ttl` is always returned. */
-function parseTtlSeconds(raw: string | undefined): number {
-  const trimmed = raw?.trim() ?? '';
-  if (trimmed === '') {
-    return DEFAULT_TURN_TTL_SECONDS;
-  }
-  const value = Number.parseInt(trimmed, 10);
-  // Digits only, and a safe positive integer: this rejects an overflow such as a 309-digit string (which
-  // parses to Infinity and would serialize to null) or 2^53 and above (where integer precision is lost).
-  if (!/^[0-9]+$/.test(trimmed) || !Number.isSafeInteger(value) || value <= 0) {
-    throw new Error('TURN_TTL must be a whole number of seconds above 0.');
-  }
-  return value;
-}
-
 /**
  * Decide how the TURN entry (if any) is authenticated, testing each coupling rule exactly once and
  * throwing at the first problem. Credentials are read here so the set-vs-unset decision lives in one place.
@@ -177,7 +164,7 @@ export function parseIceConfig(env: IceEnvType): IceConfigType {
   validateUrlList(turnUrls, TURN_KIND);
 
   // TURN_TTL is checked regardless of TURN, because `ttl` is always part of the response.
-  const ttlSeconds = parseTtlSeconds(env.TURN_TTL);
+  const ttlSeconds = parsePositiveInteger('TURN_TTL', env.TURN_TTL, DEFAULT_TURN_TTL_SECONDS);
 
   return { stunUrls, turn: resolveTurnPlan(turnUrls, env), ttlSeconds };
 }

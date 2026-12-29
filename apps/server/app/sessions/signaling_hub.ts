@@ -14,6 +14,10 @@ export type SignalingHubOptionsType = {
   offerTimeoutMs: number;
   pingMs: number;
   sweepMs: number;
+  /** The most live sessions one network may hold; passed to the session registry. */
+  maxSessionsPerNetwork: number;
+  /** The most listeners of one session that may wait for an answer at once; passed to the offer store as maxPerSession. */
+  maxWaitingListenersPerSession: number;
 };
 
 /** One open SSE stream and the handle that cancels its repeating ping. */
@@ -60,8 +64,16 @@ export class SignalingHub {
   private closed = false;
 
   public constructor(options: SignalingHubOptionsType) {
-    this.sessions = new SessionRegistry({ now: options.now, graceMs: options.graceMs });
-    this.offers = new PendingOffers({ timeoutMs: options.offerTimeoutMs, setTimer: options.setTimer });
+    this.sessions = new SessionRegistry({
+      now: options.now,
+      graceMs: options.graceMs,
+      maxSessionsPerNetwork: options.maxSessionsPerNetwork,
+    });
+    this.offers = new PendingOffers({
+      timeoutMs: options.offerTimeoutMs,
+      maxPerSession: options.maxWaitingListenersPerSession,
+      setTimer: options.setTimer,
+    });
     this.setTimer = options.setTimer;
     this.pingMs = options.pingMs;
     this.sweepMs = options.sweepMs;

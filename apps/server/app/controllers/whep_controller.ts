@@ -3,7 +3,7 @@ import { ErrorCodeEnum, nameSchema, sdpSchema, SseEventEnum } from '@airsong/pro
 
 import { lookupSessionForReceiver } from '#controllers/receiver_code_lookup';
 import { serverError } from '#errors/catalog';
-import { PendingOfferError } from '#sessions/pending_offers';
+import { PendingOfferError, PendingOfferLimitError } from '#sessions/pending_offers';
 import { SignalingHub } from '#sessions/signaling_hub';
 
 /** Catalog ids for this controller's client errors. The id is logged, never sent. */
@@ -12,6 +12,7 @@ const WHEP_SESSION_NOT_FOUND_ID = 'C0012-S00000-R00000-M0000';
 const WHEP_SESSION_FULL_ID = 'C0013-S00000-R00000-M0000';
 const WHEP_SENDER_TIMEOUT_ID = 'C0014-S00000-R00000-M0000';
 const WHEP_INTERNAL_ERROR_ID = 'C0015-S00000-R00000-M0000';
+const WHEP_RATE_LIMITED_ID = 'C0016-S00000-R00000-M0000';
 
 /** A viewer id is a UUID; anything else in the DELETE path notifies no one. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -37,6 +38,22 @@ function whepErrorId(code: ErrorCodeEnum): string {
       return WHEP_SENDER_TIMEOUT_ID;
     default:
       return WHEP_INTERNAL_ERROR_ID;
+  }
+}
+
+/**
+ * Creates a pending offer, turning the session's waiting-listener limit into a 429 RATE_LIMITED. The store
+ * stores nothing and arms no timer when it throws, so there is nothing to clean up — hence this runs before
+ * the response's 'close' listener is attached. Any other error propagates unchanged.
+ */
+function createOfferOrReject(hub: SignalingHub, sessionId: string): { viewerId: string; promise: Promise<string> } {
+  try {
+    return hub.offers.create(sessionId);
+  } catch (error: unknown) {
+    if (error instanceof PendingOfferLimitError) {
+      throw serverError(WHEP_RATE_LIMITED_ID);
+    }
+    throw error;
   }
 }
 
@@ -88,7 +105,7 @@ export default class WhepController {
       return;
     }
 
-    const { viewerId, promise } = hub.offers.create(session.sessionId);
+    const { viewerId, promise } = createOfferOrReject(hub, session.sessionId);
 
     const onResponseClose = (): void => {
       // 'close' fires on every response. reject() settles the offer and returns true only while it is
