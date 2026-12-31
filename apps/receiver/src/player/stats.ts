@@ -6,7 +6,7 @@ export type PlaybackStatsType = {
   jitterBufferMs: number;
 };
 
-type InboundAudioStatsType = {
+export type InboundAudioStatsType = {
   bytesReceived: number;
   packetsLost: number;
   jitter: number;
@@ -40,6 +40,23 @@ function asInboundAudio(value: unknown): InboundAudioStatsType | null {
 }
 
 /**
+ * Reads one inbound-audio report from `pc.getStats()`, or null if there is none yet. The single
+ * source of inbound-audio stats: both the stats poller and the player's post-resume byte check
+ * read through this, so "how much audio has arrived" is measured one way everywhere.
+ */
+export async function readInboundAudio(pc: RTCPeerConnection): Promise<InboundAudioStatsType | null> {
+  const report = await pc.getStats();
+  const candidates: InboundAudioStatsType[] = [];
+  report.forEach((value: unknown): void => {
+    const parsed = asInboundAudio(value);
+    if (parsed !== null) {
+      candidates.push(parsed);
+    }
+  });
+  return candidates[0] ?? null;
+}
+
+/**
  * Polls `pc.getStats()` for the inbound audio track and reports bitrate, packet loss, jitter
  * and jitter-buffer latency once per `intervalMs`. Returns a function that stops polling.
  */
@@ -50,18 +67,12 @@ export function createStatsPoller(
 ): () => void {
   let lastBytes = 0;
   let lastTimestamp = 0;
+  let stopped = false;
 
   const poll = async (): Promise<void> => {
-    const report = await pc.getStats();
-    const candidates: InboundAudioStatsType[] = [];
-    report.forEach((value: unknown): void => {
-      const parsed = asInboundAudio(value);
-      if (parsed !== null) {
-        candidates.push(parsed);
-      }
-    });
-    const inbound = candidates[0];
-    if (inbound === undefined) {
+    const inbound = await readInboundAudio(pc);
+    // A read that resolves after the poller was stopped reports nothing.
+    if (stopped || inbound === null) {
       return;
     }
 
@@ -85,10 +96,12 @@ export function createStatsPoller(
   };
 
   const timer = setInterval((): void => {
-    void poll();
+    // A failed getStats() must not surface as an unhandled rejection; skip this tick quietly.
+    void poll().catch((): void => undefined);
   }, intervalMs);
 
   return (): void => {
+    stopped = true;
     clearInterval(timer);
   };
 }

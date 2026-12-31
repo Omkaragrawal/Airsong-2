@@ -42,7 +42,7 @@ Decisions from the user, including feedback on v1:
 ```
 
 - **The receiver is the WHEP client.** It creates a receive-only audio offer, tuned for Opus stereo, and waits for ICE gathering to finish (or 2 s). It POSTs the full offer (no trickle ICE) and applies the answer. Restarting means sending a new POST.
-- **The sender is the WHEP answerer.** It keeps one `RTCPeerConnection` per receiver (default limit 5) and answers with a send-only track. Its answer includes `sprop-stereo=1;stereo=1;maxaveragebitrate=128000;useinbandfec=1;usedtx=0`. Switching sources calls `replaceTrack()`.
+- **The sender is the WHEP answerer.** It keeps one `RTCPeerConnection` per receiver (default limit 5) and answers with a send-only track. Its answer includes `sprop-stereo=1;stereo=1;maxaveragebitrate=510000;useinbandfec=1;usedtx=0`. Switching sources calls `replaceTrack()`.
 - **The receiver code is identical in both modes.** At runtime it calls `GET /api/info` → `{ mode: 'LOCAL' | 'WEB' }` and picks its endpoints from that.
 - **Plain HTTP is fine for the receiver in local mode.** It only plays audio, and `RTCPeerConnection` doesn't require a secure context, so there are no certificate problems. Task 9 confirms this on real browsers.
 - **Shared sender logic lives in `packages/sender-core`.** It's platform-agnostic: an `RTCPeerConnection` factory and an event-stream factory are passed in. It runs in the browser, in Electron, and in React Native through `react-native-webrtc`, whose API mirrors the W3C one.
@@ -209,7 +209,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
     2. find the audio transceiver and `replaceTrack`, direction `sendonly`
     3. create the answer, tune it, `setLocalDescription`
     4. wait for ICE gathering
-    5. `sender.setParameters({ encodings: [{ maxBitrate: 160_000, priority: 'high' }] })`
+    5. `sender.setParameters({ encodings: [{ maxBitrate: 510_000, priority: 'high' }] })` — 510_000 is the ceiling the sender targets, not a rate it always sends; a later round varies the rate per listener beneath it.
   - `removeViewer(id)`, `viewers` (with state), `close()`, and events for viewer state changes
 - [ ] `transports/web.ts` → `WebSignalingTransport({ baseUrl, eventStream })`:
   - creates the session, subscribes to SSE, answers each offer through `SenderSession`, POSTs the answer or an error
@@ -245,6 +245,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
   - **Home (web mode):** a "Nearby" list that polls `/api/sessions/nearby` every 3 s, plus code entry. A `/r/:code` deep link opens the player directly.
   - **Home (local mode):** a single "Start listening" button, with the code taken from the URL `#k=`.
   - **Player:** "Tap to start" to unlock autoplay, `<audio playsinline>`, volume (hidden on iOS), mute, and latency mode set with `receiver.jitterBufferTarget` (low 0.03 / normal 0.15 / stable 0.5 s, feature-detected), sender name and status, a stats panel (bitrate, RTT, jitter, loss, buffer), Wake Lock, fullscreen.
+  - **Background playback:** a bare `MediaStream` does not make a page eligible for a media notification, so the player also loops a near-silent generated WAV through an ordinary `<audio>` element and sets Media Session metadata and play/pause handlers. That keeps Chrome and Firefox showing a notification and lets Android keep the page running while it is backgrounded or the screen is locked. One tap unlocks both elements together. A system interruption (the OS taking the audio) pauses both and shows a "Tap to play" button in a Paused state; media-control play, that button, or the system resuming playback starts both again, and returning to the page (visibility or coming back online) resumes and re-checks that the connection is still live.
   - Every control works with a keyboard or TV remote (arrow-key focus, large `:focus-visible` rings).
 - [ ] Expose a stats hook only in test mode. The Playwright tests in Phase 7 read audio stats through it.
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
@@ -365,7 +366,7 @@ Work on branch `feat/mvp`. Never stage or commit: leave every change uncommitted
   2. **Fallback:** switch to `@stream-io/react-native-webrtc`, which already has an Android screen-audio callback, and patch it to replace the mic audio instead of mixing it in.
 - [ ] JS API: `SystemAudio.start(): Promise<MediaStreamTrack>` and `stop()`, plus an `onStopped` event (projection revoked).
 - [ ] Note in the UI that Android shows a mic-in-use indicator, and that apps which opt out stay silent.
-- [ ] **Verify:** YouTube or Spotify audio plays on a PC receiver in stereo, the stats panel shows about 128 kbps, and audio keeps going with the screen off for 10 minutes.
+- [ ] **Verify:** YouTube or Spotify audio plays on a PC receiver in stereo, the stats panel shows up to about 510 kbps, and audio keeps going with the screen off for 10 minutes.
 - [ ] **Check:** typecheck 0 errors, lint 0 warnings, the build succeeds, and a local run where something runs.
 
 **Task 17: Android local-server module (Kotlin) and bundling the receiver**

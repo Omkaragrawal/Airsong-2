@@ -4,6 +4,7 @@ export type AudioControllerType = {
   readonly volumeSupported: boolean;
   attach: (stream: MediaStream) => void;
   play: () => Promise<void>;
+  pause: () => void;
   setVolume: (value: number) => void;
   destroy: () => void;
 };
@@ -42,6 +43,10 @@ export function createAudio(): AudioControllerType {
     await element.play();
   };
 
+  const pause = (): void => {
+    element.pause();
+  };
+
   const setVolume = (value: number): void => {
     element.volume = Math.max(0, Math.min(1, value));
   };
@@ -52,5 +57,5 @@ export function createAudio(): AudioControllerType {
     element.remove();
   };
 
-  return { element, volumeSupported, attach, play, setVolume, destroy };
+  return { element, volumeSupported, attach, play, pause, setVolume, destroy };
 }

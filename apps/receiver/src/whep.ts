@@ -18,7 +18,8 @@ export type ConnectParamsType = {
 export type WhepHandleType = {
   pc: RTCPeerConnection;
   location: string | null;
-  close: () => Promise<void>;
+  /** Closes the peer at once and fires the WHEP DELETE without waiting for its answer. */
+  close: () => void;
 };
 
 /**
@@ -49,17 +50,61 @@ export async function connectWhep(params: ConnectParamsType, signal?: AbortSigna
     }
   };
 
+  // Closes the peer immediately and fires the WHEP DELETE without waiting for its answer, so a
+  // teardown never blocks a reconnect behind a slow sender. Best-effort: deleteWhep never throws.
+  // Closing the peer and sending the DELETE each happen at most once, but independently: an attempt
+  // cancelled before its 201 arrived closes the peer with no Location yet, and when that 201 lands
+  // afterwards a later call still sends the DELETE for the resource it created.
+  let peerClosed = false;
+  let deleteSent = false;
+  const closeNow = (): void => {
+    if (!peerClosed) {
+      peerClosed = true;
+      try {
+        pc.close();
+      } catch {
+        // Already closed.
+      }
+    }
+    if (!deleteSent && location !== null) {
+      deleteSent = true;
+      void deleteWhep(location);
+    }
+  };
+
+  // Cancelling the attempt closes the peer at once — even mid ICE-gathering or awaiting the answer,
+  // not only when that step ends. The listener is dropped once the handle is handed back.
+  const onAbort = (): void => {
+    closeNow();
+  };
+  signal?.addEventListener('abort', onAbort);
+
   try {
     throwIfAborted();
     const offer = await pc.createOffer();
     throwIfAborted();
-    await pc.setLocalDescription(offer);
+
+    // The browser configures its own Opus decoder from its local description, so the stereo
+    // preference has to be in the offer we set locally — not only in the copy we POST. Munging a
+    // local SDP is rejected by some browsers, so fall back to the untouched offer if it refuses.
+    const tunedSdp = tuneOpusSdp(offer.sdp ?? '', OpusParamsConst.RECEIVER);
+    try {
+      await pc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
+    } catch {
+      try {
+        await pc.setLocalDescription(offer);
+      } catch {
+        throw new ReceiverError(ReceiverErrorEnum.WEBRTC_FAILED, 'The browser rejected the audio offer.');
+      }
+    }
+    throwIfAborted();
+
     // Gather candidates before POSTing: the offer is sent whole, so wait (bounded) for them.
     await waitForIceGathering(pc, ICE_GATHERING_TIMEOUT_MS);
     throwIfAborted();
 
-    // Tune a copy of the gathered offer (never the local description itself — some browsers
-    // reject a munged local SDP), so the sender sees our Opus stereo preference.
+    // Re-tune the gathered local description (idempotent — a key already present is not duplicated),
+    // so the POSTed offer carries stereo=1 once and the gathered ICE candidates.
     const localSdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
     const offerSdp = tuneOpusSdp(localSdp, OpusParamsConst.RECEIVER);
 
@@ -70,31 +115,13 @@ export async function connectWhep(params: ConnectParamsType, signal?: AbortSigna
     await pc.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
     throwIfAborted();
 
-    return {
-      pc,
-      location,
-      close: async (): Promise<void> => {
-        if (location !== null) {
-          await deleteWhep(location);
-        }
-        try {
-          pc.close();
-        } catch {
-          // Already closed.
-        }
-      },
-    };
+    signal?.removeEventListener('abort', onAbort);
+    return { pc, location, close: closeNow };
   } catch (error) {
-    // If the WHEP resource was created (a cancel or failure after the 201), release it on the
-    // sender before giving up. deleteWhep is best-effort and never throws.
-    if (location !== null) {
-      await deleteWhep(location);
-    }
-    try {
-      pc.close();
-    } catch {
-      // Already closed.
-    }
+    // A cancel or failure (including after the 201 that set `location`) closes the peer and
+    // releases the WHEP resource on the sender, without waiting for the DELETE.
+    signal?.removeEventListener('abort', onAbort);
+    closeNow();
     throw error;
   }
 }
