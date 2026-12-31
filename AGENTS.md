@@ -208,7 +208,7 @@ There's no wrapper around responses; each endpoint returns its payload directly.
 
 - **Signaling is HTTP only:** receivers send WHEP-style `POST`s, and each sender holds one SSE stream. No WebSockets; plan.md records that decision.
 - **Request and message shapes** are zod schemas in `packages/protocol`. The server validates every input with them, and clients import only the types.
-- **Audio is Opus stereo** (`stereo=1`, `sprop-stereo=1`, `maxaveragebitrate=128000`, `useinbandfec=1`, `usedtx=0`), tuned by `tuneOpusSdp` in `packages/sender-core`. Don't edit SDP anywhere else.
+- **Audio is Opus stereo** (`stereo=1`, `sprop-stereo=1`, `maxaveragebitrate=510000`, `useinbandfec=1`, `usedtx=0`), tuned by `tuneOpusSdp` in `packages/sender-core`. Don't edit SDP anywhere else.
 - **Media is peer-to-peer,** so the server never sees audio. TURN only relays it when NAT blocks a direct path.
 - **Native code** is the only code that isn't TypeScript: Kotlin for the Android modules, and Swift for the iOS module and the broadcast extension.
 

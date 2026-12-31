@@ -1,5 +1,5 @@
 export { ICE_GATHERING_TIMEOUT_MS, waitForIceGathering } from './gather.js';
-export { OpusParamsConst, tuneOpusSdp, type OpusParamsType } from './opus.js';
+export { OPUS_BITRATE_BPS, OpusParamsConst, tuneOpusSdp, type OpusParamsType } from './opus.js';
 export { SenderError } from './sender_error.js';
 export {
   MAX_VIEWERS,

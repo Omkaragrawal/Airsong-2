@@ -1,7 +1,7 @@
 import { ErrorCodeEnum, type IceServerType } from '@airsong/protocol';
 
 import { waitForIceGathering } from './gather.js';
-import { OpusParamsConst, tuneOpusSdp } from './opus.js';
+import { OPUS_BITRATE_BPS, OpusParamsConst, tuneOpusSdp } from './opus.js';
 import { SenderError } from './sender_error.js';
 import {
   type CreatePeerConnectionType,
@@ -12,9 +12,6 @@ import {
 
 /** Default limit on receivers per session. Each one is a separate encode and upload on the sender. */
 export const MAX_VIEWERS = 5;
-
-/** Upper limit for the encoder, a little above the Opus target so short peaks aren't cut. */
-const MAX_BITRATE_BPS = 160_000;
 
 export enum ViewerStateEnum {
   CONNECTING = 'CONNECTING',
@@ -257,9 +254,9 @@ export class SenderSession {
       const parameters = sender.getParameters();
       const encoding = parameters.encodings[0];
       if (encoding === undefined) {
-        parameters.encodings = [{ maxBitrate: MAX_BITRATE_BPS, priority: 'high' }];
+        parameters.encodings = [{ maxBitrate: OPUS_BITRATE_BPS, priority: 'high' }];
       } else {
-        encoding.maxBitrate = MAX_BITRATE_BPS;
+        encoding.maxBitrate = OPUS_BITRATE_BPS;
         encoding.priority = 'high';
       }
       await sender.setParameters(parameters);
