@@ -7,11 +7,14 @@ import server from '@adonisjs/core/services/server';
 server.errorHandler((): Promise<typeof import('#exceptions/handler')> => import('#exceptions/handler'));
 
 /**
- * Middleware that runs on every HTTP request, even without a matched route.
+ * Middleware that runs on every HTTP request, even without a matched route. CORS runs here, before the
+ * body parser, so it answers preflights and still sets Access-Control-Allow-Origin on errors raised
+ * before a route matches (malformed JSON, a 413, a 429). Its config scopes it to the sender endpoints.
  */
 server.use([
   (): Promise<typeof import('#middleware/container_bindings_middleware')> =>
     import('#middleware/container_bindings_middleware'),
+  (): Promise<typeof import('@adonisjs/cors/cors_middleware')> => import('@adonisjs/cors/cors_middleware'),
 ]);
 
 /**
@@ -22,9 +25,10 @@ router.use([
 ]);
 
 /**
- * Named middleware, assigned explicitly to routes or route groups. `cors` is applied to the
- * sender endpoints (sessions, ice-servers) in later tasks; receivers are same-origin.
+ * Named middleware, assigned explicitly to routes. `senderAuth` guards every sender endpoint but
+ * session creation: it checks the session exists (404) and then the bearer token (401).
  */
 export const middleware = router.named({
-  cors: (): Promise<typeof import('@adonisjs/cors/cors_middleware')> => import('@adonisjs/cors/cors_middleware'),
+  senderAuth: (): Promise<typeof import('#middleware/sender_auth_middleware')> =>
+    import('#middleware/sender_auth_middleware'),
 });

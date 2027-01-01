@@ -12,6 +12,12 @@ export {
 } from './http_api.js';
 export { networkKey } from './network_key.js';
 export {
+  PLAYBACK_REPORT_CHANNEL,
+  PLAYBACK_REPORT_INTERVAL_MS,
+  playbackReportSchema,
+  type PlaybackReportType,
+} from './playback_report.js';
+export {
   answerSchema,
   createSessionResponseSchema,
   createSessionSchema,

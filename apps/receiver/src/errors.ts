@@ -13,6 +13,7 @@ export enum ReceiverErrorEnum {
   RATE_LIMITED = 'RATE_LIMITED',
   AUTOPLAY_BLOCKED = 'AUTOPLAY_BLOCKED',
   WEBRTC_FAILED = 'WEBRTC_FAILED',
+  SERVER_ERROR = 'SERVER_ERROR',
   UNKNOWN = 'UNKNOWN',
 }
 
@@ -36,6 +37,7 @@ const USER_MESSAGES: Record<ReceiverErrorEnum, string> = {
   [ReceiverErrorEnum.RATE_LIMITED]: 'Too many attempts. Wait a moment and try again.',
   [ReceiverErrorEnum.AUTOPLAY_BLOCKED]: 'Tap play to start the audio.',
   [ReceiverErrorEnum.WEBRTC_FAILED]: 'The audio connection failed.',
+  [ReceiverErrorEnum.SERVER_ERROR]: 'The server ran into a problem. Try again.',
   [ReceiverErrorEnum.UNKNOWN]: 'Something went wrong. Try again.',
 };
 
@@ -47,6 +49,7 @@ const SERVER_CODE_MAP: Partial<Record<ErrorCodeEnum, ReceiverErrorEnum>> = {
   [ErrorCodeEnum.UNAUTHORIZED]: ReceiverErrorEnum.INVALID_CODE,
   [ErrorCodeEnum.INVALID_SDP]: ReceiverErrorEnum.WEBRTC_FAILED,
   [ErrorCodeEnum.SENDER_TIMEOUT]: ReceiverErrorEnum.TIMEOUT,
+  [ErrorCodeEnum.INTERNAL_ERROR]: ReceiverErrorEnum.SERVER_ERROR,
 };
 
 /** The message shown to the user for a given error kind. */

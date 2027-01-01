@@ -30,11 +30,14 @@ function statusToKind(status: number): ReceiverErrorEnum {
       return ReceiverErrorEnum.SESSION_NOT_FOUND;
     case 409:
       return ReceiverErrorEnum.SESSION_FULL;
+    case 429:
+      return ReceiverErrorEnum.RATE_LIMITED;
     case 401:
     case 403:
       return ReceiverErrorEnum.INVALID_CODE;
     default:
-      return ReceiverErrorEnum.UNKNOWN;
+      // Any 5xx without our JSON body is a server fault we retry; everything else is unknown.
+      return status >= 500 ? ReceiverErrorEnum.SERVER_ERROR : ReceiverErrorEnum.UNKNOWN;
   }
 }
 

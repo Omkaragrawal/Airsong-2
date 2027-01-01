@@ -158,6 +158,7 @@ class FakePeerConnection implements PeerConnectionType {
       replaceTrack: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
       getParameters: (): SendParametersType => ({ encodings: [] }),
       setParameters: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      getStats: () => Promise.resolve({ forEach: (): void => undefined }),
     };
     this.transceivers = [
       {
