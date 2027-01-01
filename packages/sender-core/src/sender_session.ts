@@ -1,13 +1,24 @@
-import { ErrorCodeEnum, type IceServerType } from '@airsong/protocol';
+import {
+  ErrorCodeEnum,
+  type IceServerType,
+  PLAYBACK_REPORT_CHANNEL,
+  type PlaybackReportType,
+  playbackReportSchema,
+} from '@airsong/protocol';
 
+import { BitrateController, MIN_BITRATE_BPS, START_BITRATE_BPS } from './bitrate_controller.js';
 import { waitForIceGathering } from './gather.js';
 import { OPUS_BITRATE_BPS, OpusParamsConst, tuneOpusSdp } from './opus.js';
 import { SenderError } from './sender_error.js';
 import {
   type CreatePeerConnectionType,
+  type DataChannelEventType,
+  type DataChannelType,
   type MediaTrackType,
   type PeerConnectionType,
   type RtpSenderType,
+  type SendParametersType,
+  type StatsReportType,
 } from './webrtc_types.js';
 
 /** Default limit on receivers per session. Each one is a separate encode and upload on the sender. */
@@ -44,6 +55,31 @@ export type SenderSessionOptionsType = {
   onWarning?: WarningListenerType;
 };
 
+/**
+ * Everything one listener's adaptive-bitrate loop needs. The receiver's reports arrive on a data
+ * channel; each drives the controller and, when the target has moved enough, a `setParameters`
+ * call. Kept per connection so one slow listener never changes another's rate.
+ */
+type AdaptiveStateType = {
+  controller: BitrateController;
+  audioSender: RtpSenderType;
+  /** The report channel once the peer has opened it, so its listener can be removed on teardown. */
+  channel: DataChannelType | null;
+  onDataChannel: (event: DataChannelEventType) => void;
+  onMessage: (event: { data: unknown }) => void;
+  /** The last ceiling really written, or null if none was — then the first target always writes. */
+  lastApplied: number | null;
+  /** The newest report waiting for the in-flight run; a later one replaces it. */
+  pending: PlaybackReportType | null;
+  /** True while a stats-read/setParameters run is in progress, so only one runs at a time. */
+  running: boolean;
+  /** At-most-once guards for the two warnings this connection may raise. */
+  badMessageWarned: boolean;
+  applyWarned: boolean;
+  /** Set when the connection is torn down; afterwards nothing is applied and no warning is raised. */
+  ended: boolean;
+};
+
 type ViewerEntryType = {
   viewer: ViewerType;
   pc: PeerConnectionType;
@@ -51,6 +87,8 @@ type ViewerEntryType = {
   /** The answer() attempt that registered this connection, so a stale cleanup can be told apart. */
   generation: number;
   onConnectionStateChange: () => void;
+  /** This listener's adaptive loop, or null when the receiver sends no reports. */
+  adaptive: AdaptiveStateType | null;
 };
 
 /** The per-connection parts of a viewer entry, bundled so addViewer stays within the parameter limit. */
@@ -58,7 +96,81 @@ type ViewerConnectionType = {
   pc: PeerConnectionType;
   audioSender: RtpSenderType;
   generation: number;
+  adaptive: AdaptiveStateType | null;
 };
+
+/** True when the offer carries a data-channel media section, so this receiver will send reports. */
+function offerHasDataChannel(offerSdp: string): boolean {
+  return /^m=application[ \t]/m.test(offerSdp);
+}
+
+/** Writes a bitrate ceiling onto the sender's first encoding and keeps audio's high priority. */
+function applyBitrate(parameters: SendParametersType, bitrate: number): void {
+  const encoding = parameters.encodings[0];
+  if (encoding === undefined) {
+    parameters.encodings = [{ maxBitrate: bitrate, priority: 'high' }];
+  } else {
+    encoding.maxBitrate = bitrate;
+    encoding.priority = 'high';
+  }
+}
+
+/**
+ * packetsSent and its reading time (sentAtMs) from the outbound-rtp entry of a stats report, or
+ * undefined when there is none yet or either field isn't a number — then the report is skipped.
+ */
+function readSenderStats(report: StatsReportType): { packetsSent: number; sentAtMs: number } | undefined {
+  let sender: { packetsSent: number; sentAtMs: number } | undefined;
+  report.forEach((value: unknown): void => {
+    if (typeof value !== 'object' || value === null) {
+      return;
+    }
+    const record = value as Record<string, unknown>;
+    const sent = record['packetsSent'];
+    const at = record['timestamp'];
+    if (record['type'] === 'outbound-rtp' && typeof sent === 'number' && typeof at === 'number') {
+      sender = { packetsSent: sent, sentAtMs: at };
+    }
+  });
+  return sender;
+}
+
+/** The longest a playback report message may be; anything longer is treated as a bad message. */
+const MAX_REPORT_LENGTH = 256;
+
+/** Parses a data-channel message into a report, or null if it isn't a string, is too long, isn't JSON, or isn't valid. */
+function parseReport(data: unknown): PlaybackReportType | null {
+  if (typeof data !== 'string' || data.length > MAX_REPORT_LENGTH) {
+    return null;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const result = playbackReportSchema.safeParse(json);
+  return result.success ? result.data : null;
+}
+
+/** Reads the ended flag through a call, so an earlier check can't narrow a later read to a fixed value. */
+function isEnded(state: AdaptiveStateType): boolean {
+  return state.ended;
+}
+
+/** Whether a new target is worth writing: write if none applied yet, or it hits an endpoint, or it moved at least 1 %. */
+function shouldApply(target: number, lastApplied: number | null): boolean {
+  if (lastApplied === null) {
+    return true;
+  }
+  if (target === lastApplied) {
+    return false;
+  }
+  if (target === OPUS_BITRATE_BPS || target === MIN_BITRATE_BPS) {
+    return true;
+  }
+  return Math.abs(target - lastApplied) >= 0.01 * lastApplied;
+}
 
 /** Holds one peer connection per receiver and answers their offers with the current audio track. */
 export class SenderSession {
@@ -144,7 +256,7 @@ export class SenderSession {
     let pc: PeerConnectionType | undefined;
     try {
       pc = this.createPeerConnection({ iceServers: await this.getIceServers() });
-      const { answerSdp, audioSender, track } = await this.negotiate(pc, offerSdp);
+      const { answerSdp, audioSender, track, hasDataChannel, lastApplied } = await this.negotiate(pc, offerSdp);
       // Checked again because `close()` may have run while the answer was being made.
       this.assertOpen();
       // Register only if this is still the latest attempt for the viewer; a newer offer or a
@@ -157,7 +269,12 @@ export class SenderSession {
       }
       this.addViewer(
         { id: viewerId, name: this.resolveName(viewerName), state: ViewerStateEnum.CONNECTING },
-        { pc, audioSender, generation },
+        {
+          pc,
+          audioSender,
+          generation,
+          adaptive: hasDataChannel ? this.createAdaptiveState(audioSender, lastApplied) : null,
+        },
       );
       await this.catchUpTrack(viewerId, audioSender, track);
       return { sdp: answerSdp, generation };
@@ -218,7 +335,13 @@ export class SenderSession {
   private async negotiate(
     pc: PeerConnectionType,
     offerSdp: string,
-  ): Promise<{ answerSdp: string; audioSender: RtpSenderType; track: MediaTrackType | null }> {
+  ): Promise<{
+    answerSdp: string;
+    audioSender: RtpSenderType;
+    track: MediaTrackType | null;
+    hasDataChannel: boolean;
+    lastApplied: number | null;
+  }> {
     try {
       await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
     } catch (cause) {
@@ -238,30 +361,139 @@ export class SenderSession {
     }
     await pc.setLocalDescription({ type: 'answer', sdp: tuneOpusSdp(answer.sdp, OpusParamsConst.SENDER) });
     await waitForIceGathering(pc);
-    await this.limitBitrate(transceiver.sender);
+    // A receiver with a report channel can be steered, so start it low and let reports raise it;
+    // one without stays at the ceiling, as before. The SDP ceiling is untouched either way.
+    const hasDataChannel = offerHasDataChannel(offerSdp);
+    const startBitrate = hasDataChannel ? START_BITRATE_BPS : OPUS_BITRATE_BPS;
+    const applied = await this.limitBitrate(transceiver.sender, startBitrate);
 
     // Read back after gathering: only now does the description contain the ICE candidates.
     const answerSdp = pc.localDescription?.sdp;
     if (answerSdp === undefined) {
       throw new Error('The WebRTC engine has no local description after answering');
     }
-    return { answerSdp, audioSender: transceiver.sender, track };
+    return {
+      answerSdp,
+      audioSender: transceiver.sender,
+      track,
+      hasDataChannel,
+      lastApplied: applied ? startBitrate : null,
+    };
   }
 
-  /** The limit only tunes quality, so a runtime that refuses it keeps its connection. */
-  private async limitBitrate(sender: RtpSenderType): Promise<void> {
+  /**
+   * The limit only tunes quality, so a runtime that refuses it keeps its connection. Returns
+   * whether it was applied, so a failed first attempt isn't mistaken for a known starting rate.
+   */
+  private async limitBitrate(sender: RtpSenderType, bitrate: number): Promise<boolean> {
     try {
       const parameters = sender.getParameters();
-      const encoding = parameters.encodings[0];
-      if (encoding === undefined) {
-        parameters.encodings = [{ maxBitrate: OPUS_BITRATE_BPS, priority: 'high' }];
-      } else {
-        encoding.maxBitrate = OPUS_BITRATE_BPS;
-        encoding.priority = 'high';
-      }
+      applyBitrate(parameters, bitrate);
       await sender.setParameters(parameters);
+      return true;
     } catch (cause) {
       this.onWarning('Could not set the audio bitrate limit', cause);
+      return false;
+    }
+  }
+
+  /** Builds a listener's adaptive loop and the channel/message handlers that feed it. */
+  private createAdaptiveState(audioSender: RtpSenderType, lastApplied: number | null): AdaptiveStateType {
+    const state: AdaptiveStateType = {
+      controller: new BitrateController(),
+      audioSender,
+      channel: null,
+      onDataChannel: (): void => undefined,
+      onMessage: (): void => undefined,
+      lastApplied,
+      pending: null,
+      running: false,
+      badMessageWarned: false,
+      applyWarned: false,
+      ended: false,
+    };
+    state.onMessage = (event: { data: unknown }): void => {
+      this.handleReportMessage(state, event.data);
+    };
+    state.onDataChannel = (event: DataChannelEventType): void => {
+      // Only the report channel carries reports, and only the first one with that label: any other
+      // channel the peer opens, and a second report channel, are ignored.
+      if (isEnded(state) || event.channel.label !== PLAYBACK_REPORT_CHANNEL || state.channel !== null) {
+        return;
+      }
+      state.channel = event.channel;
+      event.channel.addEventListener('message', state.onMessage);
+    };
+    return state;
+  }
+
+  private handleReportMessage(state: AdaptiveStateType, data: unknown): void {
+    if (isEnded(state)) {
+      return;
+    }
+    const report = parseReport(data);
+    if (report === null) {
+      if (!state.badMessageWarned) {
+        state.badMessageWarned = true;
+        this.onWarning('A playback report from a listener could not be read');
+      }
+      return;
+    }
+    // Keep only the newest report; a waiting one is replaced only by a strictly newer timestamp, so
+    // the rate follows the latest measurement rather than a backlog of stale ones.
+    if (state.pending === null || report.timestampMs > state.pending.timestampMs) {
+      state.pending = report;
+    }
+    if (!state.running) {
+      state.running = true;
+      void this.runReports(state);
+    }
+  }
+
+  private async runReports(state: AdaptiveStateType): Promise<void> {
+    while (state.pending !== null && !isEnded(state)) {
+      const report = state.pending;
+      state.pending = null;
+      await this.applyReport(state, report);
+    }
+    state.running = false;
+  }
+
+  private async applyReport(state: AdaptiveStateType, report: PlaybackReportType): Promise<void> {
+    try {
+      const stats = await state.audioSender.getStats();
+      if (isEnded(state)) {
+        return;
+      }
+      const sender = readSenderStats(stats);
+      if (sender === undefined) {
+        return;
+      }
+      const target = state.controller.update({
+        timestampMs: report.timestampMs,
+        sentAtMs: sender.sentAtMs,
+        packetsSent: sender.packetsSent,
+        packetsReceived: report.packetsReceived,
+        packetsLost: report.packetsLost,
+        bytesReceived: report.bytesReceived,
+      });
+      if (!shouldApply(target, state.lastApplied)) {
+        return;
+      }
+      const parameters = state.audioSender.getParameters();
+      applyBitrate(parameters, target);
+      await state.audioSender.setParameters(parameters);
+      if (isEnded(state)) {
+        return;
+      }
+      state.lastApplied = target;
+    } catch (cause) {
+      // Keep the current rate and let the next report try again; warn at most once per connection.
+      if (isEnded(state) || state.applyWarned) {
+        return;
+      }
+      state.applyWarned = true;
+      this.onWarning('Could not adjust the audio bitrate for a listener', cause);
     }
   }
 
@@ -286,11 +518,20 @@ export class SenderSession {
 
   private disconnect(entry: ViewerEntryType): void {
     entry.pc.removeEventListener('connectionstatechange', entry.onConnectionStateChange);
+    const { adaptive } = entry;
+    if (adaptive !== null) {
+      // End the adaptive loop before closing: a message or in-flight run afterwards does nothing.
+      adaptive.ended = true;
+      entry.pc.removeEventListener('datachannel', adaptive.onDataChannel);
+      if (adaptive.channel !== null) {
+        adaptive.channel.removeEventListener('message', adaptive.onMessage);
+      }
+    }
     entry.pc.close();
   }
 
   private addViewer(viewer: ViewerType, connection: ViewerConnectionType): void {
-    const { pc, audioSender, generation } = connection;
+    const { pc, audioSender, generation, adaptive } = connection;
     // Two offers for the same id can be answered at once. The later one wins, and the earlier
     // connection is closed here so it isn't left open with nothing pointing at it.
     const replaced = this.entries.get(viewer.id);
@@ -300,8 +541,11 @@ export class SenderSession {
     const onConnectionStateChange = (): void => {
       this.syncViewerState(viewer.id, pc);
     };
-    this.entries.set(viewer.id, { viewer, pc, audioSender, generation, onConnectionStateChange });
+    this.entries.set(viewer.id, { viewer, pc, audioSender, generation, onConnectionStateChange, adaptive });
     pc.addEventListener('connectionstatechange', onConnectionStateChange);
+    if (adaptive !== null) {
+      pc.addEventListener('datachannel', adaptive.onDataChannel);
+    }
     this.notify();
     // The state may have moved on while the answer was being made.
     this.syncViewerState(viewer.id, pc);
