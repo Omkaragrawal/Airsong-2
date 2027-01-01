@@ -160,6 +160,29 @@ export class WebSignalingTransport {
     }
   }
 
+  /**
+   * Updates whether the live session is listed to nearby devices. Rejects if there is no session or
+   * on a non-2xx status, and times out like every other request. Used by web, desktop and mobile.
+   */
+  public async updateDiscoverable(value: boolean): Promise<void> {
+    const created = this.created;
+    if (created === null) {
+      throw new Error('Cannot update visibility without an active session');
+    }
+    await withTimeout('Updating visibility', async (signal) => {
+      const response = await fetch(this.sessionUrl(created), {
+        method: 'PATCH',
+        headers: { ...JSON_HEADERS, ...this.authorizationHeader(created) },
+        body: JSON.stringify({ discoverable: value }),
+        signal,
+      });
+      await discardBody(response);
+      if (!response.ok) {
+        throw new Error(`Updating visibility failed with HTTP status ${response.status}`);
+      }
+    });
+  }
+
   private async createSession(body: CreateSessionBodyType): Promise<CreateSessionResponseType> {
     return withTimeout('Creating the session', async (signal) => {
       const response = await fetch(`${this.baseUrl}/api/sessions`, {

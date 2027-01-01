@@ -1,13 +1,21 @@
 /** Opus format parameters, as written on an SDP `a=fmtp` line. */
 export type OpusParamsType = Readonly<Record<string, string | number>>;
 
-/** The Opus settings each side asks for: stereo music at a fixed, high bitrate. */
+/**
+ * The Opus bitrate ceiling, in bits per second: the highest bitrate Opus allows, for maximum
+ * quality. It is the only bitrate number — used both as the Opus `maxaveragebitrate` advertised in
+ * SDP and as the RTP encoding `maxBitrate` applied — so a single value caps both and the two can
+ * never drift apart.
+ */
+export const OPUS_BITRATE_BPS = 510_000;
+
+/** The Opus settings each side asks for: stereo music capped at a high maximum bitrate. */
 export const OpusParamsConst = {
   RECEIVER: { stereo: 1 },
   SENDER: {
     'stereo': 1,
     'sprop-stereo': 1,
-    'maxaveragebitrate': 128_000,
+    'maxaveragebitrate': OPUS_BITRATE_BPS,
     'useinbandfec': 1,
     'usedtx': 0,
   },

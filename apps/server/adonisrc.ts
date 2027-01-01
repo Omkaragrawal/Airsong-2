@@ -20,6 +20,8 @@ export default defineConfig({
       environment: ['repl', 'test'],
     },
     (): Promise<typeof import('@adonisjs/cors/cors_provider')> => import('@adonisjs/cors/cors_provider'),
+    (): Promise<typeof import('@adonisjs/limiter/limiter_provider')> => import('@adonisjs/limiter/limiter_provider'),
+    (): Promise<typeof import('#providers/signaling_provider')> => import('#providers/signaling_provider'),
   ],
 
   /**
@@ -31,8 +33,8 @@ export default defineConfig({
   ],
 
   /**
-   * Files copied to the build folder when creating the production build.
-   * The public directory holds the receiver and sender-web builds in later phases.
+   * Files copied to the build folder when creating the production build. The public directory holds the
+   * built receiver and sender-web apps (assembled by scripts/copy_web_apps.ts before `node ace build`).
    */
   metaFiles: [{ pattern: 'public/**', reloadServer: false }],
 });

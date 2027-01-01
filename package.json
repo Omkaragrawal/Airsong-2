@@ -37,7 +37,7 @@
   },
   "overrides": {
     "eslint-plugin-import-x": {
-      "minimatch": "^11.0.8"
+      "minimatch": "^11.0.21"
     }
   },
   "dependencies": {
