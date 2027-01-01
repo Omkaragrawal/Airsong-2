@@ -1,8 +1,80 @@
-import type { IceServerType, SessionModeEnum } from '@airsong/protocol';
+import {
+  type IceServerType,
+  PLAYBACK_REPORT_CHANNEL,
+  PLAYBACK_REPORT_INTERVAL_MS,
+  type PlaybackReportType,
+  type SessionModeEnum,
+} from '@airsong/protocol';
 import { ICE_GATHERING_TIMEOUT_MS, OpusParamsConst, tuneOpusSdp, waitForIceGathering } from '@airsong/sender-core';
 
 import { buildWhepUrl, deleteWhep, postWhep } from './api.js';
 import { ReceiverError, ReceiverErrorEnum } from './errors.js';
+import { readInboundAudio } from './player/stats.js';
+
+/**
+ * Sends a playback report over `channel` every interval while it is open, so the sender can steer
+ * this listener's bitrate. Each report is one reading of inbound-audio stats; there is never more
+ * than one read in flight, so a getStats slower than the interval just skips a tick, and a failed
+ * read or send is swallowed and retried next tick. Returns a function that stops the reports.
+ */
+function beginPlaybackReports(pc: RTCPeerConnection, channel: RTCDataChannel): () => void {
+  let reading = false;
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  // Read through a call so a check before the await doesn't let the one after it be treated as
+  // settled: both the stop flag and the channel state can change while getStats is in flight.
+  const isOpen = (): boolean => !stopped && channel.readyState === 'open';
+
+  const tick = async (): Promise<void> => {
+    // One read at a time; and skip while the channel still has unsent data, so on a stuck line old
+    // reports don't pile up behind it.
+    if (reading || !isOpen() || channel.bufferedAmount > 0) {
+      return;
+    }
+    reading = true;
+    try {
+      const inbound = await readInboundAudio(pc);
+      if (inbound === null || !isOpen()) {
+        return;
+      }
+      const report: PlaybackReportType = {
+        timestampMs: inbound.timestamp,
+        packetsReceived: inbound.packetsReceived,
+        packetsLost: inbound.packetsLost,
+        bytesReceived: inbound.bytesReceived,
+      };
+      channel.send(JSON.stringify(report));
+    } catch {
+      // A failed read or send is ignored; the next tick tries again.
+    } finally {
+      reading = false;
+    }
+  };
+
+  // The timer starts when the channel opens, so the first report goes out one interval later.
+  const start = (): void => {
+    if (stopped || timer !== null) {
+      return;
+    }
+    timer = setInterval((): void => {
+      void tick();
+    }, PLAYBACK_REPORT_INTERVAL_MS);
+  };
+  if (channel.readyState === 'open') {
+    start();
+  } else {
+    channel.addEventListener('open', start);
+  }
+
+  return (): void => {
+    stopped = true;
+    channel.removeEventListener('open', start);
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+}
 
 export type ConnectParamsType = {
   mode: SessionModeEnum;
@@ -57,7 +129,14 @@ export async function connectWhep(params: ConnectParamsType, signal?: AbortSigna
   // afterwards a later call still sends the DELETE for the resource it created.
   let peerClosed = false;
   let deleteSent = false;
+  // Stops the playback-report timer; set once the report channel exists. Every teardown path runs
+  // closeNow, so a cancelled, failed or closed attempt stops reporting and reads no more stats.
+  let stopReports: (() => void) | null = null;
   const closeNow = (): void => {
+    if (stopReports !== null) {
+      stopReports();
+      stopReports = null;
+    }
     if (!peerClosed) {
       peerClosed = true;
       try {
@@ -71,6 +150,20 @@ export async function connectWhep(params: ConnectParamsType, signal?: AbortSigna
       void deleteWhep(location);
     }
   };
+
+  // Create the report channel before the offer, so its media section is in the SDP. A browser
+  // without data channels (createDataChannel missing or throwing) still connects and plays.
+  try {
+    const channel = pc.createDataChannel(PLAYBACK_REPORT_CHANNEL, { ordered: false, maxRetransmits: 0 });
+    const stop = beginPlaybackReports(pc, channel);
+    stopReports = stop;
+    // The channel closing on its own stops reporting only; the connection and audio carry on.
+    channel.addEventListener('close', (): void => {
+      stop();
+    });
+  } catch {
+    stopReports = null;
+  }
 
   // Cancelling the attempt closes the peer at once — even mid ICE-gathering or awaiting the answer,
   // not only when that step ends. The listener is dropped once the handle is handed back.

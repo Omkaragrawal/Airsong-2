@@ -1,6 +1,13 @@
 import nodeProcess from 'node:process';
 
-import { ErrorCodeEnum, PlatformEnum, SessionModeEnum } from '@airsong/protocol';
+import {
+  ErrorCodeEnum,
+  PLAYBACK_REPORT_CHANNEL,
+  PLAYBACK_REPORT_INTERVAL_MS,
+  PlatformEnum,
+  playbackReportSchema,
+  SessionModeEnum,
+} from '@airsong/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fromErrorPayload, ReceiverErrorEnum, userMessageFor } from '../src/errors.js';
@@ -3398,5 +3405,68 @@ describe('createPlayer', (): void => {
       winAddSpy.mockRestore();
       winRemoveSpy.mockRestore();
     }
+  });
+
+  it('keeps sending playback reports while PAUSED as long as the connection stays open', async (): Promise<void> => {
+    vi.useFakeTimers();
+    const active = requireHarness();
+    const { controller, pc, keepAliveEl } = await setupConnectedPlayer();
+
+    const dc = pc.dataChannels[0];
+    if (dc === undefined) {
+      throw new Error('Expected playback-report data channel');
+    }
+    expect(dc.label).toBe(PLAYBACK_REPORT_CHANNEL);
+
+    pc.setStats({ timestamp: 1000, packetsReceived: 50, packetsLost: 0, bytesReceived: 6400 });
+    dc.open();
+    await flushMicrotasks();
+
+    await vi.advanceTimersByTimeAsync(PLAYBACK_REPORT_INTERVAL_MS);
+    await flushMicrotasks();
+    const sentWhilePlaying = dc.sent.length;
+    expect(sentWhilePlaying).toBeGreaterThanOrEqual(1);
+
+    // Pausing via media controls keeps the peer connection open, so reports continue in PAUSED.
+    active.mediaSession.triggerAction('pause');
+    await flushMicrotasks();
+    expect(controller.state.get().phase).toBe(PlayerPhaseEnum.PAUSED);
+
+    pc.setStats({ timestamp: 1250, packetsReceived: 62, packetsLost: 1, bytesReceived: 7936 });
+    await vi.advanceTimersByTimeAsync(PLAYBACK_REPORT_INTERVAL_MS);
+    await flushMicrotasks();
+    expect(dc.sent).toHaveLength(sentWhilePlaying + 1);
+
+    const parsedUserPause = playbackReportSchema.safeParse(JSON.parse(dc.sent.at(-1) ?? ''));
+    expect(parsedUserPause.success).toBe(true);
+    if (parsedUserPause.success) {
+      expect(parsedUserPause.data).toEqual({
+        timestampMs: 1250,
+        packetsReceived: 62,
+        packetsLost: 1,
+        bytesReceived: 7936,
+      });
+    }
+
+    // System keep-alive interruption also enters PAUSED with reports still flowing until the peer closes.
+    active.mediaSession.triggerAction('play');
+    await flushMicrotasks();
+    keepAliveEl.pause();
+    await flushMicrotasks();
+    expect(controller.state.get().phase).toBe(PlayerPhaseEnum.PAUSED);
+
+    pc.setStats({ timestamp: 1500, packetsReceived: 75, packetsLost: 1, bytesReceived: 9600 });
+    await vi.advanceTimersByTimeAsync(PLAYBACK_REPORT_INTERVAL_MS);
+    await flushMicrotasks();
+    expect(dc.sent).toHaveLength(sentWhilePlaying + 2);
+
+    pc.setConnectionState('failed');
+    await flushMicrotasks();
+    const sentAtFailure = dc.sent.length;
+    const statsAtFailure = pc.getStats.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(PLAYBACK_REPORT_INTERVAL_MS * 4);
+    await flushMicrotasks();
+    expect(dc.sent).toHaveLength(sentAtFailure);
+    expect(pc.getStats).toHaveBeenCalledTimes(statsAtFailure);
   });
 });

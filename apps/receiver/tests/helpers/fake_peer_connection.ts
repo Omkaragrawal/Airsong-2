@@ -37,6 +37,7 @@ export const REALISTIC_ANSWER_SDP = [
 
 export type FakeInboundAudioStatsType = {
   bytesReceived: number;
+  packetsReceived: number;
   packetsLost: number;
   jitter: number;
   jitterBufferDelay: number;
@@ -49,12 +50,85 @@ export type FakePeerConnectionOptionsType = {
   manualGathering?: boolean;
   shouldRefuseLocalDescription?: (description: RTCSessionDescriptionInit, callCount: number) => boolean;
   initialStats?: Partial<FakeInboundAudioStatsType>;
+  omitInboundAudioStats?: boolean;
+  createDataChannelMode?: 'normal' | 'missing' | 'throw';
+  createDataChannelError?: Error;
 };
 
 export type FakePeerConnectionRegistryType = {
   instances: FakePeerConnection[];
   setNextOptions: (options: FakePeerConnectionOptionsType) => void;
 };
+
+export class FakeDataChannel {
+  public readonly label: string;
+
+  public readonly options: RTCDataChannelInit | undefined;
+
+  public readonly ordered: boolean;
+
+  public readonly maxRetransmits: number | null;
+
+  public readonly sent: string[] = [];
+
+  public readonly send: Mock<(data: string) => void>;
+
+  public readonly close: Mock<() => void>;
+
+  public readyState: RTCDataChannelState = 'connecting';
+
+  public bufferedAmount = 0;
+
+  private readonly events = new EventTarget();
+
+  public constructor(label: string, options?: RTCDataChannelInit) {
+    this.label = label;
+    this.options = options ? { ...options } : undefined;
+    this.ordered = options?.ordered ?? true;
+    this.maxRetransmits = options?.maxRetransmits ?? null;
+    this.send = vi.fn<(data: string) => void>((data: string): void => {
+      if (this.readyState !== 'open') {
+        throw new DOMException("RTCDataChannel.readyState is not 'open'", 'InvalidStateError');
+      }
+      this.sent.push(data);
+    });
+    this.close = vi.fn<() => void>((): void => {
+      if (this.readyState === 'closed') {
+        return;
+      }
+      this.readyState = 'closed';
+      this.events.dispatchEvent(new Event('close'));
+    });
+  }
+
+  public addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ): void {
+    this.events.addEventListener(type, listener, options);
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ): void {
+    this.events.removeEventListener(type, listener, options);
+  }
+
+  public dispatchEvent(event: Event): boolean {
+    return this.events.dispatchEvent(event);
+  }
+
+  public open(): void {
+    if (this.readyState !== 'connecting') {
+      return;
+    }
+    this.readyState = 'open';
+    this.events.dispatchEvent(new Event('open'));
+  }
+}
 
 function createStubMediaStream(tracks: MediaStreamTrack[] = []): MediaStream {
   const trackList = [...tracks];
@@ -68,9 +142,15 @@ function createStubMediaStream(tracks: MediaStreamTrack[] = []): MediaStream {
 export class FakePeerConnection {
   public readonly addTransceiver: Mock<(kind: string, init?: RTCRtpTransceiverInit) => void>;
 
+  public readonly createOffer: Mock<() => Promise<RTCSessionDescriptionInit>>;
+
+  public readonly createDataChannel?: Mock<(label: string, options?: RTCDataChannelInit) => RTCDataChannel>;
+
   public readonly close: Mock<() => void>;
 
   public readonly getStats: Mock<() => Promise<RTCStatsReport>>;
+
+  public readonly dataChannels: FakeDataChannel[] = [];
 
   public readonly localDescriptionCalls: RTCSessionDescriptionInit[] = [];
 
@@ -90,6 +170,8 @@ export class FakePeerConnection {
 
   private stats: FakeInboundAudioStatsType;
 
+  private omitInboundAudioStats: boolean;
+
   private localDescriptionAttempt = 0;
 
   public constructor(
@@ -97,8 +179,10 @@ export class FakePeerConnection {
     options: FakePeerConnectionOptionsType = {},
   ) {
     this.options = options;
+    this.omitInboundAudioStats = options.omitInboundAudioStats ?? false;
     this.stats = {
       bytesReceived: options.initialStats?.bytesReceived ?? 1000,
+      packetsReceived: options.initialStats?.packetsReceived ?? 0,
       packetsLost: options.initialStats?.packetsLost ?? 0,
       jitter: options.initialStats?.jitter ?? 0.005,
       jitterBufferDelay: options.initialStats?.jitterBufferDelay ?? 0.2,
@@ -106,10 +190,31 @@ export class FakePeerConnection {
       timestamp: options.initialStats?.timestamp ?? 1000,
     };
     this.addTransceiver = vi.fn<(kind: string, init?: RTCRtpTransceiverInit) => void>();
+    this.createOffer = vi.fn<() => Promise<RTCSessionDescriptionInit>>((): Promise<RTCSessionDescriptionInit> => {
+      return Promise.resolve({
+        type: 'offer',
+        sdp: this.options.offerSdp ?? REALISTIC_OFFER_SDP,
+      });
+    });
+    if (options.createDataChannelMode !== 'missing') {
+      this.createDataChannel = vi.fn<(label: string, channelOptions?: RTCDataChannelInit) => RTCDataChannel>(
+        (label: string, channelOptions?: RTCDataChannelInit): RTCDataChannel => {
+          if (options.createDataChannelMode === 'throw') {
+            throw options.createDataChannelError ?? new DOMException('Data channels unsupported', 'NotSupportedError');
+          }
+          const channel = new FakeDataChannel(label, channelOptions);
+          this.dataChannels.push(channel);
+          return channel as unknown as RTCDataChannel;
+        },
+      );
+    }
     this.close = vi.fn<() => void>((): void => {
       this.currentConnectionState = 'closed';
     });
     this.getStats = vi.fn<() => Promise<RTCStatsReport>>((): Promise<RTCStatsReport> => {
+      if (this.omitInboundAudioStats) {
+        return Promise.resolve(new Map<string, Record<string, unknown>>() as unknown as RTCStatsReport);
+      }
       const report = new Map<string, Record<string, unknown>>([
         [
           'inbound-audio',
@@ -118,6 +223,7 @@ export class FakePeerConnection {
             type: 'inbound-rtp',
             kind: 'audio',
             bytesReceived: this.stats.bytesReceived,
+            packetsReceived: this.stats.packetsReceived,
             packetsLost: this.stats.packetsLost,
             jitter: this.stats.jitter,
             jitterBufferDelay: this.stats.jitterBufferDelay,
@@ -152,13 +258,6 @@ export class FakePeerConnection {
 
   public dispatchEvent(event: Event): boolean {
     return this.events.dispatchEvent(event);
-  }
-
-  public createOffer(): Promise<RTCSessionDescriptionInit> {
-    return Promise.resolve({
-      type: 'offer',
-      sdp: this.options.offerSdp ?? REALISTIC_OFFER_SDP,
-    });
   }
 
   public setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
@@ -231,6 +330,10 @@ export class FakePeerConnection {
 
   public setStats(next: Partial<FakeInboundAudioStatsType>): void {
     this.stats = { ...this.stats, ...next };
+  }
+
+  public setOmitInboundAudioStats(omit: boolean): void {
+    this.omitInboundAudioStats = omit;
   }
 }
 

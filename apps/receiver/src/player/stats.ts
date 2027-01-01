@@ -8,6 +8,7 @@ export type PlaybackStatsType = {
 
 export type InboundAudioStatsType = {
   bytesReceived: number;
+  packetsReceived: number;
   packetsLost: number;
   jitter: number;
   jitterBufferDelay: number;
@@ -31,6 +32,7 @@ function asInboundAudio(value: unknown): InboundAudioStatsType | null {
   }
   return {
     bytesReceived: numberField(record, 'bytesReceived'),
+    packetsReceived: numberField(record, 'packetsReceived'),
     packetsLost: numberField(record, 'packetsLost'),
     jitter: numberField(record, 'jitter'),
     jitterBufferDelay: numberField(record, 'jitterBufferDelay'),
